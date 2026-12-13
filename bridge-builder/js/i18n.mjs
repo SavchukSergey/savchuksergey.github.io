@@ -33,7 +33,8 @@ export const LANGUAGES = /** @type {const} */ ({ en: "English", ru: "Русск�
 /** @type {Record<Language, Record<string, Message>>} */
 export const DICTIONARIES = { en, ru, uk };
 
-export const LANGUAGE_KEY = "bridge-builder:language";
+export { LANGUAGE_KEY } from "./storage.mjs";
+import { LANGUAGE_KEY } from "./storage.mjs";
 
 /** @type {Language} */
 let current = "en";

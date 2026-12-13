@@ -14,7 +14,7 @@
  */
 
 /** Storage: the badges the player has already been told about (main.js). */
-export const BADGES_KEY = "bridge-builder:badges";
+export { BADGES_KEY } from "./storage.mjs";
 
 /** In the order they're shown: the easy ones first. @type {{ id: string, earned: (p: Progress) => boolean }[]} */
 export const BADGES = [

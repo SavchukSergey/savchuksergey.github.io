@@ -1,7 +1,7 @@
 // Main entry point for the Bridge Builder game
 import { Game, SPEEDS } from './game.js';
 import { LockedLevelError } from './game-levels.mjs';
-import { frameLoop } from './frame-loop.mjs';
+import { frameLoop, redrawGate } from './frame-loop.mjs';
 import { focusReleaser } from './focus.mjs';
 import { FRAME_BUDGET_MS } from './game-config.mjs';
 import { findLevel, funLevels, levels } from './level.mjs';
@@ -30,23 +30,13 @@ import { addScore, lastPlayer, players, scoresFor, undoScore } from './scoreboar
 import { drawPostcard, postcardFileName } from './postcard.mjs';
 import { QUAKE_ACCEL, quakeEnvelope } from './quake.mjs';
 import { LANGUAGES, detectLanguage, formatMoney, formatNumber, isLanguage, language, saveLanguage, setLanguage, t, translatePage } from './i18n.mjs';
+import { SOUND_KEY, TUTORIAL_KEY, SANDBOX_KEY, SPEED_KEY, FOLLOW_KEY, VOLUME_KEY, SHAKE_KEY, SIMPLE_KEY } from './storage.mjs';
 
 // before anything is shown: the page and everything it builds are in this language
 setLanguage(detectLanguage());
 
 /** The biggest bridge file the game reads (a real one is a few kilobytes). */
 const MAX_IMPORT_BYTES = 1_000_000;
-const SOUND_KEY = 'bridge-builder:sound';
-const TUTORIAL_KEY = 'bridge-builder:tutorial';
-/** The last sandbox designed (its level id), to start the next one from. */
-const SANDBOX_KEY = 'bridge-builder:sandbox';
-const SPEED_KEY = 'bridge-builder:speed';
-const FOLLOW_KEY = 'bridge-builder:follow';
-const VOLUME_KEY = 'bridge-builder:volume';
-const SHAKE_KEY = 'bridge-builder:shake';
-/** 'off' once the player asks for every tool; simple controls are the default. */
-const SIMPLE_KEY = 'bridge-builder:simple';
-
 
 /**
  * The element with this id, checked to exist and be of the expected kind.
@@ -353,6 +343,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
   // Initialize canvas dimensions
   const game = new Game(canvas);
+  /** Which frames are drawn: see redrawGate. */
+  const redraw = redrawGate();
   game.frameBudgetMs = FRAME_BUDGET_MS; // (a huge bridge slows down rather than the page)
 
   // Size the canvas in device pixels, so it is sharp on high-DPI screens. Browser zoom and
@@ -364,6 +356,7 @@ document.addEventListener('DOMContentLoaded', function () {
     canvas.width = Math.round(container.clientWidth * ratio);
     canvas.height = Math.round(container.clientHeight * ratio);
     game.ctx.pixelRatio = canvas.width / container.clientWidth || 1;
+    redraw.poke(); // (a resized canvas is blank until drawn again)
   }
 
   window.addEventListener('resize', resizeCanvas);
@@ -1438,6 +1431,7 @@ document.addEventListener('DOMContentLoaded', function () {
     else if (!dlg.root.hidden) hideResult();
   });
   game.onChange = () => {
+    redraw.poke();
     refreshLevels();
     updateHint();
   };
@@ -1885,6 +1879,9 @@ document.addEventListener('DOMContentLoaded', function () {
     const elapsed = lastFrame === undefined ? 0 : (now - lastFrame) / 1000;
     lastFrame = now;
     game.tick(elapsed);
+    updateSound(); // (every frame: sounds wait for no one)
+    // while nothing moves and nothing happens, the picture and the panels stay as they are
+    if (!redraw.shouldDraw(now, game.animating)) return;
     game.render();
     // (each written only when it changes: see setText)
     setText(txtTime, t('time', { s: formatNumber(game.evalCtx.time, 2) }));
@@ -1921,7 +1918,6 @@ document.addEventListener('DOMContentLoaded', function () {
     updatePlaceTip();
     updateTutorial();
     updateReplayNote();
-    updateSound();
   }
 
   // ---- sandbox: a level the player designs
@@ -2192,5 +2188,10 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 
   openSharedBridge();
+  // anything the player does, or the window does, may change the picture
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'wheel', 'keydown', 'keyup',
+    'input', 'change', 'click', 'focusin', 'focusout', 'resize', 'visibilitychange', 'storage', 'languagechange']) {
+    window.addEventListener(type, redraw.poke, { capture: true, passive: true });
+  }
   frameLoop(tick)();
 });

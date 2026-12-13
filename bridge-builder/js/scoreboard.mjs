@@ -4,8 +4,8 @@
 
 import { storageGet, storageSet } from "./storage.mjs";
 
-export const SCORES_KEY = "bridge-builder:scores";
-export const PLAYER_KEY = "bridge-builder:player";
+export { SCORES_KEY, PLAYER_KEY } from "./storage.mjs";
+import { SCORES_KEY, PLAYER_KEY } from "./storage.mjs";
 /** Longest player name, in characters. */
 export const PLAYER_MAX = 20;
 

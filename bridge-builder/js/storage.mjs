@@ -12,6 +12,65 @@ export const BEST_KEY = "bridge-builder:best";
 export const TRIES_KEY = "bridge-builder:tries";
 /** Challenges met in a win, per level: { [levelId]: challengeId[] }. */
 export const CHALLENGES_KEY = "bridge-builder:challenges";
+export const BADGES_KEY = "bridge-builder:badges";
+export const DAILY_KEY = "bridge-builder:daily";
+export const DAILY_PICK_KEY = "bridge-builder:daily-pick";
+export const FRIEND_KEY = "bridge-builder:friend";
+export const GUIDE_OFF_KEY = "bridge-builder:guide-off";
+export const LANGUAGE_KEY = "bridge-builder:language";
+export const LOOKS_KEY = "bridge-builder:looks";
+export const SCORES_KEY = "bridge-builder:scores";
+export const PLAYER_KEY = "bridge-builder:player";
+export const SOUND_KEY = "bridge-builder:sound";
+export const TUTORIAL_KEY = "bridge-builder:tutorial";
+/** The last sandbox designed (its level id), to start the next one from. */
+export const SANDBOX_KEY = "bridge-builder:sandbox";
+export const SPEED_KEY = "bridge-builder:speed";
+export const FOLLOW_KEY = "bridge-builder:follow";
+export const VOLUME_KEY = "bridge-builder:volume";
+export const SHAKE_KEY = "bridge-builder:shake";
+/** 'off' once the player asks for every tool; simple controls are the default. */
+export const SIMPLE_KEY = "bridge-builder:simple";
+/** The sandbox's autosaves, oldest first: every setting has its own, so they pile up. */
+const SANDBOX_SAVES_KEY = "bridge-builder:sandbox-saves";
+
+/**
+ * Every key the game keeps, and what "Reset progress" does with it: "progress" is forgotten
+ * (levels won, bests, bridges, badges, names, looks), a "setting" is kept (sound, language,
+ * how the game is played). A key not listed here fails a test; keys under
+ * {@link AUTOSAVE_KEY}`:` (one per level) count as progress.
+ * @type {Readonly<Record<string, "progress" | "setting">>}
+ */
+export const STORAGE_KEYS = Object.freeze({
+  [LEVEL_KEY]: "progress",
+  [COMPLETED_KEY]: "progress",
+  [BEST_KEY]: "progress",
+  [TRIES_KEY]: "progress",
+  [CHALLENGES_KEY]: "progress",
+  [BADGES_KEY]: "progress",
+  [DAILY_KEY]: "progress",
+  [DAILY_PICK_KEY]: "progress",
+  [FRIEND_KEY]: "progress",
+  [GUIDE_OFF_KEY]: "progress",
+  [LOOKS_KEY]: "progress",
+  [SCORES_KEY]: "progress",
+  [PLAYER_KEY]: "progress",
+  [TUTORIAL_KEY]: "progress",
+  [SANDBOX_SAVES_KEY]: "progress",
+  [SANDBOX_KEY]: "setting",
+  [LANGUAGE_KEY]: "setting",
+  [SOUND_KEY]: "setting",
+  [SPEED_KEY]: "setting",
+  [FOLLOW_KEY]: "setting",
+  [VOLUME_KEY]: "setting",
+  [SHAKE_KEY]: "setting",
+  [SIMPLE_KEY]: "setting",
+});
+
+/** @param {string | null} key @returns {boolean} whether "Reset progress" forgets it */
+export function isProgressKey(key) {
+  return key !== null && (STORAGE_KEYS[key] === "progress" || key.startsWith(`${AUTOSAVE_KEY}:`));
+}
 
 /**
  * localStorage access that never throws (private mode, blocked storage, quota).
@@ -26,8 +85,6 @@ export function storageGet(key) {
   }
 }
 
-/** The sandbox's autosaves, oldest first: every setting has its own, so they pile up. */
-const SANDBOX_SAVES_KEY = "bridge-builder:sandbox-saves";
 const SANDBOX_AUTOSAVE = `${AUTOSAVE_KEY}:sandbox-`;
 /** How many sandbox bridges are kept: the oldest goes when one more is saved. */
 export const KEEP_SANDBOX_SAVES = 8;

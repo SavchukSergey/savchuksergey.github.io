@@ -5,7 +5,8 @@
 import { storageGet, storageSet } from "./storage.mjs";
 
 export const FRIEND_HASH_PREFIX = "#beat=";
-export const FRIEND_KEY = "bridge-builder:friend";
+export { FRIEND_KEY } from "./storage.mjs";
+import { FRIEND_KEY } from "./storage.mjs";
 
 /** @typedef {{ cost: number, beaten: boolean }} FriendGoal */
 

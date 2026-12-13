@@ -43,6 +43,20 @@ export class Game extends GameInput {
     this.__attachInput();
   }
 
+  /**
+   * Whether the picture changes by itself, frame to frame, with no input: a test or replay
+   * running, dust settling, the wind blowing, or marks pulsing. When it doesn't, the page
+   * needn't draw it again until something happens.
+   */
+  get animating() {
+    if (this.evalCtx.simulation || this.effects.active) return true;
+    if (this.level.wind && this.level.wind !== "calm") return true;
+    if (!this.isBuildMode || REDUCED_MOTION?.matches) return false;
+    const { idleLink, failedLink } = this;
+    return Boolean(this.guideStep || this.tutorialTarget
+      || (idleLink && this.scene.links.includes(idleLink)) || (failedLink && this.scene.links.includes(failedLink)));
+  }
+
   render() {
     const shift = this.ctx.shift;
     const shake = this.screenShake ? this.effects.shake : 0;

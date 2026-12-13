@@ -4,7 +4,7 @@
  */
 
 import { GameEditing } from "./game-editing.mjs";
-import { DRAG_THRESHOLD_PX, TAP_SLOP_PX, SPEEDS, LONG_PRESS_MS, MIN_ZOOM, MAX_ZOOM, SNAP_STEP } from "./game-config.mjs";
+import { DRAG_THRESHOLD_PX, TAP_SLOP_PX, LONG_PRESS_MS, MIN_ZOOM, MAX_ZOOM, SNAP_STEP } from "./game-config.mjs";
 import { createVec3F, vec3fsub } from "./math.js";
 import { CompositeScene } from "./scene.js";
 import { dialogOpen } from "./dialogs.mjs";
@@ -548,14 +548,11 @@ export class GameInput extends GameEditing {
       ev.preventDefault();
       this.redo();
     } else if (!mod && !ev.altKey && key === "m") {
-      this.mirror = !this.mirror;
+      this.toggleMirror();
     } else if (!mod && !ev.altKey && key === "f") {
       this.follow = !this.follow;
     } else if (!mod && !ev.altKey && (key === "]" || key === "[")) {
-      // the next speed up or down, from any speed (the replay's is not one of SPEEDS)
-      this.speed = key === "]"
-        ? SPEEDS.find(s => s > this.speed) ?? this.speed
-        : SPEEDS.findLast(s => s < this.speed) ?? this.speed;
+      this.stepSpeed(key === "]" ? 1 : -1);
     }
   }
 

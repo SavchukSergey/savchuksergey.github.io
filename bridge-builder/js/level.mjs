@@ -780,6 +780,24 @@ export const flyingRoadsterLevel = new Level({
   fun: true,
 });
 
+/** Fun park: a kangaroo family hops over, every hop a bump; the car behind can't hop. */
+export const kangarooHopLevel = new Level({
+  id: "kangaroo-hop",
+  name: "Kangaroo hop",
+  description: "A kangaroo family hops across the gorge, with their car behind. Every hop lands with a bump, and jelly road bounces and breaks. Hold it up with something stiff!",
+  terrain: cliffs(-15, 15),
+  anchors: [{ x: -25, y: 10 }, { x: -15, y: 10 }, { x: 15, y: 10 }, { x: 25, y: 10 }],
+  startX: -21,
+  finishX: 23,
+  convoy: ["kangaroo", "joey", "joey", "car"],
+  materials: ["jelly", "wood", "cable"],
+  budget: 6000, // a jelly road on a 2 m wooden truss: ~$3,700
+  stars: { two: 5000, three: 4000 },
+  view: { x0: -32, x1: 32, y: 14 },
+  theme: "desert",
+  fun: true,
+});
+
 /** Fun park: a pirate ship sails through first, so the road has to lift for its masts. */
 export const pirateShipLevel = new Level({
   id: "pirate-ship",
@@ -843,7 +861,7 @@ export const candyRiverLevel = new Level({
 export const funLevels = [
   balloonPartyLevel, elephantParadeLevel, rainbowBridgeLevel, moonBridgeLevel,
   dinoCrossingLevel, duckFamilyLevel, pirateShipLevel, zooQuakeLevel, candyRiverLevel,
-  flyingRoadsterLevel,
+  flyingRoadsterLevel, kangarooHopLevel,
 ];
 
 /**

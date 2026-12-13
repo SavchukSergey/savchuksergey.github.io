@@ -9,7 +9,8 @@ import { materials } from "./materials/index.mjs";
 import { t } from "./i18n.mjs";
 
 /** Levels where the player stopped the guide: it doesn't start there by itself again. */
-export const GUIDE_OFF_KEY = "bridge-builder:guide-off";
+export { GUIDE_OFF_KEY } from "./storage.mjs";
+import { GUIDE_OFF_KEY } from "./storage.mjs";
 /** The levels that teach one idea: the guide starts there by itself, until they're won. */
 export const GUIDED_LEVELS = ["triangles", "ledges", "hang", "creek"];
 

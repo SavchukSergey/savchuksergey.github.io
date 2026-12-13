@@ -4,17 +4,11 @@
  */
 
 import { GameCore } from "./game-core.mjs";
-import { MAX_UNDO } from "./game-config.mjs";
-import { AUTOSAVE_KEY, LEVEL_KEY, TRIES_KEY, CHALLENGES_KEY, COMPLETED_KEY, BEST_KEY, storageGet, storageSet } from "./storage.mjs";
+import { MAX_UNDO, MIN_LINK_LENGTH } from "./game-config.mjs";
+import { AUTOSAVE_KEY, LEVEL_KEY, storageGet, storageSet, isProgressKey } from "./storage.mjs";
 import { findLevel, levels } from "./level.mjs";
 import { Scene } from "./scene.js";
 import { materials } from "./materials/index.mjs";
-import { LOOKS_KEY } from "./looks.mjs";
-import { DAILY_KEY, DAILY_PICK_KEY } from "./daily.mjs";
-import { FRIEND_KEY } from "./friend.mjs";
-import { PLAYER_KEY, SCORES_KEY } from "./scoreboard.mjs";
-import { BADGES_KEY } from "./badges.mjs";
-import { GUIDE_OFF_KEY } from "./guide-ui.mjs";
 
 export class GameLevels extends GameCore {
   /** @type {import("./scene.js").SavedStructure[]} */
@@ -97,15 +91,15 @@ export class GameLevels extends GameCore {
   }
 
   /**
-   * Forgets every level won, every best and every saved bridge, and goes back to the first
-   * level.
+   * Forgets every level won, every best and every saved bridge (everything
+   * STORAGE_KEYS in storage.mjs calls progress; settings stay), and goes back to the first level.
    */
   resetProgress() {
     const keys = [];
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (key === COMPLETED_KEY || key === BEST_KEY || key === LEVEL_KEY || key === TRIES_KEY || key === CHALLENGES_KEY || key === LOOKS_KEY || key === DAILY_KEY || key === DAILY_PICK_KEY || key === FRIEND_KEY || key === SCORES_KEY || key === PLAYER_KEY || key === BADGES_KEY || key === GUIDE_OFF_KEY || key?.startsWith(`${AUTOSAVE_KEY}:`)) keys.push(key);
+        if (isProgressKey(key)) keys.push(/** @type {string} */ (key));
       }
       for (const key of keys) localStorage.removeItem(key);
     } catch {
@@ -207,7 +201,8 @@ export class LockedLevelError extends Error {
  * @param {import("./level.mjs").Level} level
  * @param {unknown} data
  * @returns {unknown}
- * @throws {Error} if it is far too big to be a real bridge (it would freeze the game)
+ * @throws {Error} if it is far too big to be a real bridge, or has a piece shorter than the
+ *   editor builds (either would slow the game to a crawl: a tiny stiff piece needs tiny steps)
  */
 export function sharedStructure(level, data) {
   const d = /** @type {any} */ (data);
@@ -215,6 +210,12 @@ export function sharedStructure(level, data) {
   if (d.joints.length > MAX_SHARED_JOINTS || d.links.length > MAX_SHARED_LINKS) throw new Error("Invalid structure: too big");
   const far = (/** @type {any} */ j) => j && typeof j === "object" && (Math.abs(j.x) > MAX_SHARED_REACH || Math.abs(j.y) > MAX_SHARED_REACH);
   if (d.joints.some(far)) throw new Error("Invalid structure: a joint is too far away");
+  const short = (/** @type {any} */ l) => {
+    const a = d.joints[l?.a], b = d.joints[l?.b];
+    return a && b && typeof a === "object" && typeof b === "object"
+      && Math.hypot(b.x - a.x, b.y - a.y) < MIN_LINK_LENGTH - 1e-6;
+  };
+  if (d.links.some(short)) throw new Error("Invalid structure: a piece is too short");
   const links = d.links.filter((/** @type {any} */ l) => {
     const material = Object.hasOwn(materials, l?.material) ? materials[l.material] : undefined;
     return !material || level.offers(material); // (an unknown one is left for Scene.load to reject)

@@ -8,9 +8,9 @@ import { solutions } from "./solutions.mjs";
 import { Scene } from "./scene.js";
 import { storageGet, storageSet } from "./storage.mjs";
 
-export const DAILY_KEY = "bridge-builder:daily";
+export { DAILY_KEY, DAILY_PICK_KEY } from "./storage.mjs";
+import { DAILY_KEY, DAILY_PICK_KEY } from "./storage.mjs";
 /** The day's challenge once picked, so opening a level later in the day doesn't change it. */
-export const DAILY_PICK_KEY = "bridge-builder:daily-pick";
 
 /**
  * @typedef {Object} Daily

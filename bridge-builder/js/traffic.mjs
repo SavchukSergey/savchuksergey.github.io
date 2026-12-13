@@ -33,14 +33,16 @@ const MIN_GAP = 2;
 
 /**
  * Sets each moving vehicle's speed for the next dt seconds. Waiting vehicles stay at rest;
- * falling ones keep their speed, with nothing to push on.
+ * falling ones keep their speed, with nothing to push on, except a kangaroo mid-hop: it is
+ * hardly ever on the ground, and each push-off sets its pace.
  * @param {import("./vehicle.mjs").Vehicle[]} vehicles - the convoy, front first
  * @param {number} gravity - m/s², positive (the EvalCtx's, which ramps up at the start)
  * @param {number} dt
  */
 export function driveConvoy(vehicles, gravity, dt) {
   if (!vehicles.length) return;
-  const moving = (/** @type {import("./vehicle.mjs").Vehicle} */ v) => v.state === "driving" || v.state === "crossed";
+  const moving = (/** @type {import("./vehicle.mjs").Vehicle} */ v) =>
+    v.state === "driving" || v.state === "crossed" || (v.leaping && Boolean(v.type.hop));
   if (vehicles[0].type.track === "rail") {
     const train = vehicles.filter(moving);
     if (!train.length) return;

@@ -3,7 +3,8 @@
 
 import { storageGet, storageSet } from "./storage.mjs";
 
-export const LOOKS_KEY = "bridge-builder:looks";
+export { LOOKS_KEY } from "./storage.mjs";
+import { LOOKS_KEY } from "./storage.mjs";
 
 /** Longest name, in characters. */
 export const NAME_MAX = 30;

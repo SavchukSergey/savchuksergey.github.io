@@ -368,6 +368,12 @@ export const solutions = {
     trussDeck(b, -20, 10, 20, 10, { h: 3, deck: "jelly", diagonal: "wood", vertical: "wood", chord: "wood" });
     return b.build();
   },
+  // ~$3,700: a jelly road on a 2 m wooden truss takes the kangaroos' bumps
+  "kangaroo-hop": (level) => {
+    const b = new Builder(level);
+    trussDeck(b, -15, 10, 15, 10, { h: 2, deck: "jelly", diagonal: "wood", vertical: "wood", chord: "wood" });
+    return b.build();
+  },
   // ~$11,000: as on the drawbridge, a road on a winch from a tower
   "pirate-ship": (level) => solutions.drawbridge(level),
   // ~$8,300: a road of snakes on a 4 m wooden truss (the snakes alone break in the quake)

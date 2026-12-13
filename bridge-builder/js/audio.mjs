@@ -62,7 +62,7 @@ export class Sound {
   /** 0..1, scales everything. */
   volume = 1;
 
-  /** @type {{ osc: OscillatorNode[], gain: GainNode, filter: BiquadFilterNode } | undefined} */
+  /** @type {{ osc: OscillatorNode[], gain: GainNode, filter: BiquadFilterNode, level: number } | undefined} */
   __engine = undefined;
   /** @type {{ src: AudioBufferSourceNode, hum: OscillatorNode, gain: GainNode } | undefined} */
   __rumble = undefined;
@@ -226,11 +226,13 @@ export class Sound {
         return o;
       });
       filter.connect(gain).connect(/** @type {GainNode} */ (this.master));
-      this.__engine = { osc, gain, filter };
+      this.__engine = { osc, gain, filter, level: -1 };
     }
     if (!this.__engine) return;
     const level = driving ? 0.05 + 0.03 * Math.min(4, driving) : 0;
-    this.__engine.gain.gain.setTargetAtTime(level, t, 0.3);
+    // (only when it changes: not a new ramp every frame)
+    if (level !== this.__engine.level) this.__engine.gain.gain.setTargetAtTime(level, t, 0.3);
+    this.__engine.level = level;
     if (!driving) {
       const engine = this.__engine;
       this.__engine = undefined;

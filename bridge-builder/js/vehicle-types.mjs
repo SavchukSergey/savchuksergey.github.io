@@ -8,7 +8,8 @@
 
 /**
  * @typedef {"car" | "bus" | "truck" | "hauler" | "locomotive" | "wagon" | "fire" | "icecream" | "schoolbus"
- *   | "balloon" | "elephant" | "buggy" | "dinosaur" | "duck" | "duckling" | "giraffe" | "zebra" | "hippo" | "roadster"} VehicleTypeId
+ *   | "balloon" | "elephant" | "buggy" | "dinosaur" | "duck" | "duckling" | "giraffe" | "zebra" | "hippo" | "roadster"
+ *   | "kangaroo" | "joey"} VehicleTypeId
  */
 
 /**
@@ -25,6 +26,7 @@
  * @property {boolean} lights - headlights on (at night): the lamps glow brighter
  * @property {number} [balloons] - balloons still tied on (a balloon truck)
  * @property {boolean} [thrust] - its thruster is firing (the flying roadster, leaping)
+ * @property {boolean} [air] - in the air, mid-hop (a kangaroo)
  */
 
 /**
@@ -49,6 +51,8 @@
  * @property {number} [leap] - fun mode: on a level with a leap point it fires a thruster there
  *   and leaps, at this speed upwards (m/s) (the flying roadster)
  * @property {boolean} [swims] - floats if it falls in the river, rather than sinking (a duck)
+ * @property {number} [hop] - fun mode: it goes by hopping, taking off at this speed upwards
+ *   (m/s) each time it lands (a kangaroo); each landing presses on the bridge for a moment
  * @property {boolean} [animal] - an animal (fun mode): walks, so it has no engine and no
  *   headlights; its wheel radius sets the pace of its steps
  * @property {(g: CanvasRenderingContext2D, opts: DrawOpts) => void} draw
@@ -897,6 +901,88 @@ const duckling = {
   },
 };
 
+/**
+ * A kangaroo, standing on its big hind feet with its tail behind; mid-hop its feet stretch
+ * back and its tail lifts.
+ * @param {CanvasRenderingContext2D} g @param {DrawOpts} o @param {string} fur @param {string} belly
+ */
+function drawKangaroo(g, o, fur, belly) {
+  const air = o.air ?? false;
+  // tail: on the ground as a prop, lifted behind it in the air
+  poly(g, air
+    ? [[-0.45, 0.75], [-1.2, 0.55], [-1.18, 0.45], [-0.35, 0.5]]
+    : [[-0.45, 0.75], [-1.15, 0.08], [-1.02, 0.02], [-0.3, 0.5]], fur);
+  // hind foot: flat on the ground, or stretched down and back
+  poly(g, air
+    ? [[-0.25, 0.3], [-0.05, -0.25], [0.08, -0.2], [-0.05, 0.35]]
+    : [[-0.3, 0.04], [0.48, 0], [0.48, 0.1], [-0.25, 0.22]], fur);
+  blob(g, -0.18, 0.55, 0.4, 0.3, 0.35, fur); // thigh
+  blob(g, 0.05, 1.05, 0.42, 0.62, -0.35, fur); // body
+  blob(g, 0.22, 1.0, 0.2, 0.44, -0.35, belly);
+  g.strokeStyle = fur;
+  g.lineWidth = 0.09;
+  g.lineCap = "round";
+  g.beginPath();
+  g.moveTo(0.33, 1.35);
+  g.lineTo(0.55, 1.08); // arm
+  g.stroke();
+  poly(g, [[0.28, 1.94], [0.2, 2.28], [0.39, 2.0]], fur); // ears
+  poly(g, [[0.4, 1.97], [0.4, 2.3], [0.52, 2.0]], fur);
+  blob(g, 0.42, 1.8, 0.24, 0.2, -0.2, fur); // head
+  blob(g, 0.62, 1.74, 0.15, 0.1, 0, fur); // snout
+  dot(g, 0.76, 1.76, 0.035, "#1b1c1e");
+  dot(g, 0.5, 1.85, 0.04, "#1b1c1e");
+}
+
+const KANGAROO_FURS = ["#c47a3a", "#b56d33"];
+
+/** @type {VehicleType} */
+const kangaroo = {
+  id: "kangaroo",
+  label: "kangaroo",
+  plural: "kangaroos",
+  mass: 700,
+  length: 2.4,
+  height: 2.3,
+  speed: 4,
+  power: 20e3,
+  driven: 1,
+  wheelRadius: 0.15,
+  track: "road",
+  axles: [{ dx: 0.35, share: 0.5 }, { dx: -0.35, share: 0.5 }],
+  lamp: [0.7, 1.8],
+  animal: true,
+  hop: 3.2,
+  draw(g, o) {
+    drawKangaroo(g, o, o.lost ? LOST_PAINT : KANGAROO_FURS[o.paint % 2], o.lost ? "#7a7a7a" : "#e9c79a");
+  },
+};
+
+/** A joey: a kangaroo at 60% of the size, paler, with smaller hops. @type {VehicleType} */
+const joey = {
+  id: "joey",
+  label: "joey",
+  plural: "joeys",
+  mass: 200,
+  length: 1.45,
+  height: 1.4,
+  speed: 4,
+  power: 5e3,
+  driven: 1,
+  wheelRadius: 0.08,
+  track: "road",
+  axles: [{ dx: 0.21, share: 0.5 }, { dx: -0.21, share: 0.5 }],
+  lamp: [0.42, 1.08],
+  animal: true,
+  hop: 2.6,
+  draw(g, o) {
+    g.save();
+    g.scale(0.6, 0.6);
+    drawKangaroo(g, o, o.lost ? LOST_PAINT : "#d99a62", o.lost ? "#7a7a7a" : "#f1d6b0");
+    g.restore();
+  },
+};
+
 const GIRAFFE_SKINS = ["#e8b04a", "#e3a23c", "#edbe5e"];
 
 /** Fun mode: a giraffe, tall and spotted. @type {VehicleType} */
@@ -1056,5 +1142,5 @@ const hippo = {
 /** @type {Record<VehicleTypeId, VehicleType>} */
 export const VEHICLE_TYPES = {
   car, bus, truck, hauler, locomotive, wagon, fire, icecream, schoolbus, balloon, elephant, buggy,
-  dinosaur, duck, duckling, giraffe, zebra, hippo, roadster,
+  dinosaur, duck, duckling, giraffe, zebra, hippo, roadster, kangaroo, joey,
 };

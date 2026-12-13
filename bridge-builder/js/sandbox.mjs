@@ -123,11 +123,15 @@ export function parseSandboxId(id) {
   return sandboxId(spec) === id ? normalizeSandbox(spec) : undefined;
 }
 
-/** @type {Map<string, Level>} */
+/** The most recently used sandbox levels kept (dragging the designer's sliders makes many). */
+export const SANDBOX_CACHE_SIZE = 16;
+
+/** @type {Map<string, Level>} (in order of use, oldest first) */
 const cache = new Map();
 
 /**
- * The level for a sandbox id: the same Level object every time for the same id.
+ * The level for a sandbox id: the same Level object every time for the same id, while it is
+ * one of the last {@link SANDBOX_CACHE_SIZE} asked for.
  * @param {string | null | undefined} id
  * @returns {Level | undefined}
  */
@@ -136,10 +140,13 @@ export function findSandboxLevel(id) {
   if (!spec) return undefined;
   const key = /** @type {string} */ (id);
   let level = cache.get(key);
-  if (!level) {
+  if (level) {
+    cache.delete(key); // (to the back: just used)
+  } else {
     level = sandboxLevel(spec);
-    cache.set(key, level);
+    if (cache.size >= SANDBOX_CACHE_SIZE) cache.delete(/** @type {string} */ (cache.keys().next().value));
   }
+  cache.set(key, level);
   return level;
 }
 

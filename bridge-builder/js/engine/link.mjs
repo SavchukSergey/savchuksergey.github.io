@@ -63,6 +63,7 @@ export class Link {
 
     const length = vec3flen(this.direction);
     this.actualLength = length;
+    if (!length) return; // its ends meet (a slack cable): it keeps pointing the way it did
 
     this.directionN.x = this.direction.x / length;
     this.directionN.y = this.direction.y / length;

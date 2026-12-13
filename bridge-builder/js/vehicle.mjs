@@ -32,12 +32,14 @@ export const MAX_CLIMB = { road: 0.573576436351046, rail: 0.3420201433256687 }; 
 export const STALL_LIMIT = 3;
 /** How fast (m/s) a duck that fell in paddles on towards the far bank. */
 const PADDLE_SPEED = 0.8;
+/** Positions of a wheel's width tried across a gap under a vehicle's middle. */
+const GAP_SAMPLES = 8;
 /**
- * Coming down from a leap, a vehicle presses on the road this many times its weight for
- * {@link LANDING_TIME} seconds, as its springs take the bump.
+ * Landing after a fall or a leap, a vehicle's springs stop its fall in this many seconds: for
+ * that long it presses on the road with its weight plus the force that stops it (its momentum
+ * over this time). Coming down from the roadster's leap (6 m/s) that is about 3 times its weight.
  */
-export const LANDING_LOAD = 3;
-export const LANDING_TIME = 0.2;
+export const LANDING_TIME = 0.3;
 
 /**
  * @typedef {"waiting" | "driving" | "falling" | "crossed" | "fell"} VehicleState
@@ -95,8 +97,10 @@ export class Vehicle {
   /** The flying roadster: whether it has leapt yet, and whether it is in the air from it. */
   leapt = false;
   leaping = false;
-  /** Seconds left of the bump of coming down from a leap ({@link LANDING_LOAD}). */
+  /** Seconds left of the bump of landing ({@link LANDING_TIME}). */
   bump = 0;
+  /** How many times its weight it presses on the road during the {@link bump}. */
+  bumpLoad = 1;
   /** @type {RoadContact | undefined} */
   contact = undefined;
 
@@ -190,7 +194,7 @@ export class Vehicle {
     if (this.state === "falling" || this.finished) return [];
     const { sin, cos } = this.grade();
     // (N, square to the road; more for a moment as it comes down from a leap)
-    const press = -this.mass * evalCtx.gravity.y * cos * this.weightShare * (this.bump > 0 ? LANDING_LOAD : 1);
+    const press = -this.mass * evalCtx.gravity.y * cos * this.weightShare * (this.bump > 0 ? this.bumpLoad : 1);
     // into the deck, and back along it: -press × normal - traction × tangent
     const fx = press * sin - this.traction * cos, fy = -press * cos - this.traction * sin;
     const rise = cos > 1e-6 ? sin / cos : 0; // per metre ahead
@@ -274,10 +278,11 @@ export class Vehicle {
         } else {
           this.state = "driving";
           this.contact = landing.road;
-          if (this.leaping) {
-            this.leaping = false;
-            this.bump = LANDING_TIME;
-          }
+          this.leaping = false;
+          // the springs stop the fall: momentum over LANDING_TIME, on top of its weight
+          const weight = -evalCtx.gravity.y * this.weightShare;
+          this.bumpLoad = weight > 0 ? 1 + -speed / (weight * LANDING_TIME) : 1;
+          this.bump = LANDING_TIME;
         }
       } else if (this.type.swims && this.__overWater(this.x) && nextY <= /** @type {number} */ (this.level.water)) {
         // a duck doesn't sink: it settles on the river (but it hasn't crossed the bridge)
@@ -316,14 +321,11 @@ export class Vehicle {
     const leapAt = this.level.leapAt;
     if (this.type.leap && leapAt !== undefined && !this.leapt && this.x >= leapAt && support) {
       // the thruster fires: up it goes, to come down further along the bridge
-      this.leapt = this.leaping = true;
-      this.state = "falling";
-      this.y = support.y;
-      this.fallStartY = this.y;
-      this.vy = this.type.leap;
-      this.contact = undefined;
+      this.leapt = true;
+      this.__takeOff(support.y, this.type.leap);
       return;
     }
+    if (!support || support.y < this.y - STEP_DOWN) support = this.__acrossGap(scene) ?? support;
     if (!support || support.y < this.y - STEP_DOWN) {
       this.state = "falling";
       this.fallStartY = this.y;
@@ -338,7 +340,24 @@ export class Vehicle {
     if (front >= this.level.finishX && rear >= this.level.finishX - FINISH_REAR_OFFSET) {
       this.contact = undefined;
       this.state = "crossed";
+    } else if (this.type.hop && !this.stalled) {
+      // a kangaroo: off again as soon as it lands
+      this.__takeOff(this.y, this.type.hop);
     }
+  }
+
+  /**
+   * Up into the air from a surface at height y, at vy upwards: in the air it still counts as
+   * driving ({@link leaping}), and it comes down with a bump.
+   * @param {number} y
+   * @param {number} vy
+   */
+  __takeOff(y, vy) {
+    this.leaping = true;
+    this.state = "falling";
+    this.y = this.fallStartY = y;
+    this.vy = vy;
+    this.contact = undefined;
   }
 
   /**
@@ -360,14 +379,35 @@ export class Vehicle {
   }
 
   /**
-   * The highest surface under the truck, road or ground, no higher than maxY.
+   * Under its middle is a gap narrower than its wheels, with road on both sides: it rolls over
+   * it (resting halfway between) instead of dropping in. Undefined for a wider gap.
+   * @param {import("./scene.js").Scene} scene
+   */
+  __acrossGap(scene) {
+    // a wheel's width, slid across its middle: somewhere both its ends are on something
+    const span = 2 * this.type.wheelRadius, maxY = this.y + STEP_UP, lowest = this.y - STEP_DOWN;
+    for (let i = 0; i <= GAP_SAMPLES; i++) {
+      const back = span * i / GAP_SAMPLES;
+      const behind = this.__support(scene, maxY, this.x - back);
+      const ahead = this.__support(scene, maxY, this.x - back + span);
+      if (behind && ahead && behind.y >= lowest && ahead.y >= lowest) {
+        return { y: (behind.y + ahead.y) / 2, road: behind.road ?? ahead.road };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The highest surface under the truck (at x, its middle unless given), road or ground, no
+   * higher than maxY.
    * @param {import("./scene.js").Scene} scene
    * @param {number} maxY
+   * @param {number} [x]
    * @returns {{ y: number, road: RoadContact | undefined } | undefined}
    */
-  __support(scene, maxY) {
-    const road = findRoad(scene, this.x, maxY, this.type.track);
-    const ground = this.level.groundAt(this.x);
+  __support(scene, maxY, x = this.x) {
+    const road = findRoad(scene, x, maxY, this.type.track);
+    const ground = this.level.groundAt(x);
     const groundOk = ground !== undefined && ground <= maxY;
     if (road && (!groundOk || road.y >= /** @type {number} */ (ground))) return { y: road.y, road };
     if (groundOk) return { y: /** @type {number} */ (ground), road: undefined };
@@ -410,6 +450,7 @@ export class Vehicle {
       lights: opts.lights ?? false,
       balloons: this.balloons,
       thrust: this.leaping && this.vy > 0,
+      air: this.leaping,
     });
     g.restore();
   }

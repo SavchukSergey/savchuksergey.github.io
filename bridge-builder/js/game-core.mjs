@@ -10,7 +10,7 @@
 
 import { windAt } from "./wind.mjs";
 import { quakeAt, quakeUpAt } from "./quake.mjs";
-import { SIM_TIME_PER_FRAME, MAX_FRAME_TIME, MAX_SUBSTEPS, FOLLOW_RATE, HINT_AFTER, MAX_ZOOM, REPLAY_LEAD, REPLAY_SPEED, REPLAY_VIEW_M, SEEK_BUDGET_MS } from "./game-config.mjs";
+import { SIM_TIME_PER_FRAME, MAX_FRAME_TIME, MAX_SUBSTEPS, FOLLOW_RATE, HINT_AFTER, MAX_ZOOM, REPLAY_LEAD, REPLAY_SPEED, REPLAY_VIEW_M, SEEK_BUDGET_MS, SPEEDS } from "./game-config.mjs";
 import { driveConvoy } from "./traffic.mjs";
 import { COMPLETED_KEY, BEST_KEY, CHALLENGES_KEY, TRIES_KEY, storageGet, storageSet } from "./storage.mjs";
 import { challengesFor } from "./challenges.mjs";
@@ -119,6 +119,21 @@ export class GameCore {
    * The physics steps are the same at every speed, so the result is too.
    */
   speed = 1;
+
+  /**
+   * Moves {@link speed} to the next of {@link SPEEDS} up (1) or down (-1), from any speed
+   * (the replay's is not one of them); at either end it stays.
+   * @param {1 | -1} dir
+   */
+  stepSpeed(dir) {
+    const now = this.speed;
+    this.speed = dir > 0 ? SPEEDS.find(s => s > now) ?? now : SPEEDS.findLast(s => s < now) ?? now;
+  }
+
+  /** Turns {@link mirror} mode on or off. */
+  toggleMirror() {
+    this.mirror = !this.mirror;
+  }
 
   /** Whether breaks and crashes shake the view. */
   screenShake = true;
@@ -793,8 +808,10 @@ export class GameCore {
         this.effects.splash(v.x, 1);
       }
       const landed = was.state === "falling" && v.state !== "falling" && v.lostReason !== "fell";
-      if (landed && !(overWater && v.y <= /** @type {number} */ (water))) this.effects.thud(v.x, v.y, v.lostReason ? 1.4 : 0.8);
-      if (was.state !== "falling" && v.leaping) this.effects.boost(v.x - v.length / 2, v.y + 0.5);
+      // (a kangaroo lands softly, every hop)
+      const hop = landed && v.type.hop && !v.lostReason;
+      if (landed && !hop && !(overWater && v.y <= /** @type {number} */ (water))) this.effects.thud(v.x, v.y, v.lostReason ? 1.4 : 0.8);
+      if (was.state !== "falling" && v.leaping && v.type.leap) this.effects.boost(v.x - v.length / 2, v.y + 0.5);
       if (was.state !== "crossed" && v.state === "crossed") this.effects.events.push({ type: "crossed" });
     });
   }
