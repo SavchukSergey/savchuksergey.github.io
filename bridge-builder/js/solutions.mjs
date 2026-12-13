@@ -334,8 +334,19 @@ export const solutions = {
   // $6,000: two links of road are enough for a car and an 18 t bus
   brook: (level) => bareDeck(level, -10, 10, 10, 10),
   // fun park: a plain road holds the trucks while their balloons do (not once they're popped)
-  "balloon-party": (level) => bareDeck(level, -20, 10, 20, 10),
-  "elephant-parade": (level) => bareDeck(level, -10, 10, 10, 10),
+  // ~$17,300: light steel triangles 4 m tall (every balloon has popped by the middle, and a
+  // plain road breaks under a whole 30 t truck)
+  "balloon-party": (level) => {
+    const b = new Builder(level);
+    trussDeck(b, -20, 10, 20, 10, { h: 4, diagonal: "steel-light", vertical: "steel-light", chord: "steel-light" });
+    return b.build();
+  },
+  // ~$2,300: a jelly road on a 3 m wooden truss (the jelly alone sags under the parade)
+  "elephant-parade": (level) => {
+    const b = new Builder(level);
+    trussDeck(b, -10, 10, 10, 10, { h: 3, deck: "jelly", diagonal: "wood", vertical: "wood", chord: "wood" });
+    return b.build();
+  },
   // ~$21,200: a wooden arch under the road (a road hanging in a dip is cheaper still)
   "rainbow-bridge": (level) => rainbow(level, 30, 1, 10),
   // ~$22,500: light steel triangles 6 m tall with cable diagonals (a plain road breaks

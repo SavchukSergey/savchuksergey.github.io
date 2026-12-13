@@ -1,5 +1,9 @@
 // Main entry point for the Bridge Builder game
 import { Game, SPEEDS } from './game.js';
+import { LockedLevelError } from './game-levels.mjs';
+import { frameLoop } from './frame-loop.mjs';
+import { focusReleaser } from './focus.mjs';
+import { FRAME_BUDGET_MS } from './game-config.mjs';
 import { findLevel, funLevels, levels } from './level.mjs';
 import { materials } from './materials/index.mjs';
 import { onStorageFailure } from './storage.mjs';
@@ -17,6 +21,8 @@ import { endingSummary, isFinished } from './ending.mjs';
 import { REAL_BRIDGES, bridgeDrawing, realBridgeFor } from './real-bridges.mjs';
 import { PAINTS, loadLooks, saveLooks } from './looks.mjs';
 import { dialogOpen, watchDialogs } from './dialogs.mjs';
+import { setUpMenu } from './menu.mjs';
+import { moneyBar, resultButtons, showsStatus } from './layout.mjs';
 import { shortcutKey } from './keys.mjs';
 import { dailyToday, dailyLabel, dailyMet, dayOf, daysDone, markDone, streak } from './daily.mjs';
 import { clearFriendGoal, friendGoal, friendInHash, friendUrl, judgeFriend, setFriendGoal } from './friend.mjs';
@@ -28,6 +34,8 @@ import { LANGUAGES, detectLanguage, formatMoney, formatNumber, isLanguage, langu
 // before anything is shown: the page and everything it builds are in this language
 setLanguage(detectLanguage());
 
+/** The biggest bridge file the game reads (a real one is a few kilobytes). */
+const MAX_IMPORT_BYTES = 1_000_000;
 const SOUND_KEY = 'bridge-builder:sound';
 const TUTORIAL_KEY = 'bridge-builder:tutorial';
 /** The last sandbox designed (its level id), to start the next one from. */
@@ -195,6 +203,8 @@ function starText(stars) {
 }
 
 document.addEventListener('DOMContentLoaded', function () {
+  /** Lets go of a control's focus after a click or tap only (a keyboard user keeps their place). */
+  const releaseFocus = focusReleaser(window);
   document.documentElement.lang = language();
   translatePage(document);
   const stopReading = setUpReading(document, language());
@@ -214,6 +224,8 @@ document.addEventListener('DOMContentLoaded', function () {
   const txtStatus = byId('status-message', HTMLDivElement);
   const btnLevel = byId('level-button', HTMLButtonElement);
   const txtLevelName = byId('level-button-name', HTMLSpanElement);
+  const txtLevelNumber = byId('level-button-number', HTMLSpanElement);
+  const useLevelPicture = /** @type {Element} */ (document.querySelector('#level-button-picture'));
   const picker = {
     root: byId('levels', HTMLDivElement),
     grid: byId('levels-grid', HTMLDivElement),
@@ -256,6 +268,7 @@ document.addEventListener('DOMContentLoaded', function () {
   const txtBudget = byId('budget-value', HTMLSpanElement);
   const txtLoad = byId('load-value', HTMLSpanElement);
   const barBudget = byId('budget-fill', HTMLDivElement);
+  const barMoney = byId('money-bar', HTMLDivElement);
   const goals = {
     two: byId('goal-two', HTMLElement),
     three: byId('goal-three', HTMLElement),
@@ -271,6 +284,10 @@ document.addEventListener('DOMContentLoaded', function () {
     best: byId('result-best', HTMLElement),
     hint: byId('result-hint', HTMLElement),
     retry: byId('result-retry', HTMLButtonElement),
+    main: byId('result-main', HTMLDivElement),
+    others: byId('result-others', HTMLDivElement),
+    more: byId('result-more', HTMLButtonElement),
+    moreBox: byId('result-more-box', HTMLDivElement),
     help: byId('result-help', HTMLButtonElement),
     next: byId('result-next', HTMLButtonElement),
     close: byId('result-close', HTMLButtonElement),
@@ -332,6 +349,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
   // Initialize canvas dimensions
   const game = new Game(canvas);
+  game.frameBudgetMs = FRAME_BUDGET_MS; // (a huge bridge slows down rather than the page)
 
   // Size the canvas in device pixels, so it is sharp on high-DPI screens. Browser zoom and
   // moving the window to another monitor change the ratio; both fire 'resize'.
@@ -396,10 +414,26 @@ document.addEventListener('DOMContentLoaded', function () {
     game.fitView();
   }).observe(toolbar);
 
+  // ---- the one-row toolbar (below 1100 px): its menu, and Test's word when the whole of it fits
+  setUpMenu(byId('toolbar-more', HTMLButtonElement), byId('toolbar-menu', HTMLDivElement));
+  const testLabel = byId('test-label', HTMLLabelElement);
+  /** What the room for Test's word was last worked out for. */
+  let testFitFor = '';
+  /** (a cut-off "Провер..." reads worse than none: just the big triangle, still named) */
+  function fitTestWord() {
+    const key = `${window.innerWidth}|${chkSimulation.checked}|${game.isBuildMode}|${language()}|${game.level.id}`;
+    if (key === testFitFor) return;
+    testFitFor = key;
+    testLabel.classList.remove('no-word');
+    if (testLabel.scrollWidth > testLabel.clientWidth + 1) testLabel.classList.add('no-word');
+  }
+
   chkSimulation.checked = false;
   chkSimulation.addEventListener('change', () => {
+    // once a test is over the button reads Test again, and starts it afresh
+    if (chkSimulation.checked && game.result && !game.replay) game.reset();
     game.setSimulationRunning(chkSimulation.checked);
-    chkSimulation.blur(); // keep keyboard shortcuts working on the canvas
+    releaseFocus(chkSimulation); // keep keyboard shortcuts working on the canvas
   });
   btnReset.addEventListener('click', () => {
     game.reset();
@@ -412,7 +446,7 @@ document.addEventListener('DOMContentLoaded', function () {
   // (every card, also the ones a level hides now and another shows later)
   for (const input of document.querySelectorAll('input[name="material"]')) {
     // a clicked card would keep the arrow keys for itself: give them back to the cursor
-    input.addEventListener('change', () => { if (input instanceof HTMLInputElement) input.blur(); });
+    input.addEventListener('change', () => { if (input instanceof HTMLInputElement) releaseFocus(input); });
   }
   window.addEventListener('keydown', (ev) => {
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
@@ -445,20 +479,20 @@ document.addEventListener('DOMContentLoaded', function () {
   chkStress.addEventListener('change', () => {
     game.showStress = chkStress.checked;
     stressKey.hidden = !chkStress.checked;
-    chkStress.blur();
+    releaseFocus(chkStress);
   });
 
   const chkMirror = byId('toggle-mirror', HTMLInputElement);
   game.mirror = chkMirror.checked;
   chkMirror.addEventListener('change', () => {
     game.mirror = chkMirror.checked;
-    chkMirror.blur();
+    releaseFocus(chkMirror);
   });
 
   game.snapToGrid = chkSnap.checked;
   chkSnap.addEventListener('change', () => {
     game.snapToGrid = chkSnap.checked;
-    chkSnap.blur();
+    releaseFocus(chkSnap);
   });
 
   // ---- test speed and the follow camera, remembered between visits
@@ -477,11 +511,11 @@ document.addEventListener('DOMContentLoaded', function () {
     game.speed = ev.shiftKey
       ? SPEEDS.findLast(s => s < game.speed) ?? /** @type {number} */ (SPEEDS.at(-1))
       : SPEEDS.find(s => s > game.speed) ?? SPEEDS[0];
-    btnSpeed.blur();
+    releaseFocus(btnSpeed);
   });
   chkFollow.addEventListener('change', () => {
     game.follow = chkFollow.checked;
-    chkFollow.blur();
+    releaseFocus(chkFollow);
   });
   let shownSpeed = NaN, shownFollow = /** @type {boolean | undefined} */ (undefined);
   /** Shows the speed and follow state (keys and panning change them too) and remembers them. */
@@ -588,6 +622,11 @@ document.addEventListener('DOMContentLoaded', function () {
     showMaterials();
     showLooks();
     txtLevelName.textContent = game.level.title;
+    // (a phone's one-row toolbar: the number, or a picture for the fun park's levels and a
+    // designed one, which have none)
+    txtLevelNumber.textContent = game.level.sandbox || game.level.fun ? '' : String(game.level.number);
+    btnLevel.classList.toggle('pictured', Boolean(game.level.sandbox || game.level.fun));
+    useLevelPicture.setAttribute('href', game.level.fun ? '#icon-fun' : '#icon-bridge');
     if (txtLevel.textContent !== game.level.description) {
       stopReading?.();
       txtLevel.classList.remove('open'); // a new level's words start folded again
@@ -596,6 +635,9 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!picker.root.hidden) renderLevelCards();
 
     const { stars } = game.level;
+    const bar = moneyBar(0, game.level);
+    barMoney.style.setProperty('--three', String(bar.three));
+    barMoney.style.setProperty('--two', String(bar.two));
     lastChild(goals.two).textContent = `\u2264 ${formatMoney(stars.two)}`;
     lastChild(goals.three).textContent = `\u2264 ${formatMoney(stars.three)}`;
     const best = game.bestResult();
@@ -713,7 +755,7 @@ document.addEventListener('DOMContentLoaded', function () {
   function toldBadges() {
     try {
       const list = JSON.parse(localStorage.getItem(BADGES_KEY) ?? '[]');
-      return Array.isArray(list) ? list : [];
+      return Array.isArray(list) ? list.filter(id => typeof id === 'string') : [];
     } catch { return []; }
   }
   /**
@@ -783,7 +825,7 @@ document.addEventListener('DOMContentLoaded', function () {
       dlg.text.textContent = say('result.overBudgetText', { over: formatMoney(over) });
     } else {
       dlg.title.textContent = t('result.failed');
-      const how = { fell: 'result.fell', crashed: 'result.crashed', 'hard landing': 'result.hardLanding', boat: 'result.boat' };
+      const how = { fell: 'result.fell', crashed: 'result.crashed', 'hard landing': 'result.hardLanding', steep: 'result.steep', boat: 'result.boat' };
       const broke = result.broken ? t('result.broke', { n: result.broken }) : '';
       dlg.text.textContent = say(how[result.reason ?? 'fell'] ?? how.fell) + broke;
     }
@@ -838,14 +880,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
     lastChild(dlg.retry).textContent = t(result.kind === 'success' ? (result.stars < 3 ? 'result.cheaper' : 'result.rebuild')
       : result.kind === 'over-budget' ? 'result.cheaper' : 'result.retry');
-    dlg.retry.classList.toggle('primary', result.kind !== 'success' || !result.nextLevel);
-    dlg.next.hidden = result.kind !== 'success' || !result.nextLevel;
     dlg.share.hidden = result.kind !== 'success';
-    dlg.replay.hidden = !game.canReplay;
     // help straight from the result: the hint in words, then the bridge that works
-    const helpful = result.kind !== 'success' && game.hintAvailable && Boolean(levelHint(game.level.id));
-    if (helpful && hintStage === 0 && !isGuiding()) dlg.hint.textContent = t('result.stuck'); // (the guide is the help already)
-    dlg.help.hidden = !helpful || isGuiding();
+    // (not while guiding: the guide is the help already)
+    const helpful = result.kind !== 'success' && game.hintAvailable && Boolean(levelHint(game.level.id)) && !isGuiding();
+    if (helpful && hintStage === 0) dlg.hint.textContent = t('result.stuck');
     lastChild(dlg.help).textContent = t(hintStage === 0 ? 'result.help' : !game.showOutline ? 'hint.show' : 'guide.offer');
     // a win: confetti, and any badge it earned
     /** @type {string[]} */
@@ -889,18 +928,39 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     // the win that finishes the game: its result leads on to the ending
     endingDue = fresh.includes('allLevels');
-    if (endingDue) {
-      dlg.next.hidden = false;
-      (/** @type {HTMLElement} */ (dlg.next.firstElementChild)).textContent = t('ending.see');
-    } else {
-      (/** @type {HTMLElement} */ (dlg.next.firstElementChild)).textContent = t('ui.nextLevel', {}, 'Next level');
-    }
+    (/** @type {HTMLElement} */ (dlg.next.firstElementChild)).textContent = endingDue ? t('ending.see') : t('ui.nextLevel', {}, 'Next level');
+    // one big button for what comes next (on, the trophy, the hint for a level that keeps
+    // failing, or trying again); the others small, under it
+    const buttons = resultButtons({
+      win: result.kind === 'success', next: Boolean(result.nextLevel), ending: endingDue,
+      help: helpful, replay: game.canReplay, tries: game.triesWithoutWin(),
+    });
+    const button = { next: dlg.next, ending: dlg.next, help: dlg.help, retry: dlg.retry, replay: dlg.replay };
+    const main = button[buttons.main];
+    const others = buttons.others.map(name => button[name]);
+    const unused = [dlg.replay, dlg.help, dlg.retry, dlg.next].filter(b => b !== main && !others.includes(b));
+    for (const b of [main, ...others]) b.hidden = false;
+    for (const b of unused) b.hidden = true;
+    for (const b of [main, ...others, ...unused]) b.classList.toggle('primary', b === main);
+    dlg.main.replaceChildren(main);
+    dlg.others.replaceChildren(...others, ...unused);
+    // "Stuck? A hint can help." in bigger words, over the hint's big button
+    dlg.hint.classList.toggle('stuck', buttons.main === 'help');
+    // the picture, sharing, comparing and the scoreboard: under More, until asked for
+    dlg.more.hidden = result.kind !== 'success';
+    dlg.more.setAttribute('aria-expanded', 'false');
+    dlg.moreBox.hidden = true;
     dlg.badges.replaceChildren(...fresh.map(id => badgeItem(id, true, { isNew: true })));
     dlg.badges.hidden = fresh.length === 0;
     dlg.root.hidden = false;
     if (result.kind === 'success') confetti(window, result.stars + (fresh.length ? 1 : 0));
-    (dlg.next.hidden ? dlg.retry : dlg.next).focus();
+    main.focus();
   }
+  dlg.more.addEventListener('click', () => {
+    const open = dlg.moreBox.hidden;
+    dlg.moreBox.hidden = !open;
+    dlg.more.setAttribute('aria-expanded', String(open));
+  });
 
   // ---- a picture of the bridge to keep: a postcard, shown first, then saved or shared
   const card = {
@@ -1207,7 +1267,7 @@ document.addEventListener('DOMContentLoaded', function () {
   chkSound.addEventListener('change', () => {
     sound.setMuted(!chkSound.checked);
     try { localStorage.setItem(SOUND_KEY, chkSound.checked ? 'on' : 'off'); } catch { /* ignore */ }
-    chkSound.blur();
+    releaseFocus(chkSound);
   });
   // audio may only start from a user gesture
   const unlock = () => sound.unlock();
@@ -1301,11 +1361,11 @@ document.addEventListener('DOMContentLoaded', function () {
   }
   hint.button.addEventListener('click', () => {
     advanceHint();
-    hint.button.blur();
+    releaseFocus(hint.button);
   });
   hint.guide.addEventListener('click', () => {
     startGuide();
-    hint.guide.blur();
+    releaseFocus(hint.guide);
   });
 
   game.onResult = (result) => {
@@ -1315,6 +1375,8 @@ document.addEventListener('DOMContentLoaded', function () {
     friendResult = result.kind === 'success' && !game.level.sandbox ? judgeFriend(game.level.id, result.cost) : undefined;
     if (friendResult) showFriendGoal();
     updateHint();
+    // (the wreck or the crossing plays on, but there's nothing left to pause: Test starts over)
+    if (!game.replay) chkSimulation.checked = false;
     showResult(result);
     sound.jingle(result.kind === 'success');
   };
@@ -1651,10 +1713,17 @@ document.addEventListener('DOMContentLoaded', function () {
     fileImport.value = ''; // allow re-importing the same file
     if (!file) return;
     try {
+      // (a real bridge file is a few kilobytes)
+      if (file.size > MAX_IMPORT_BYTES) throw new Error(`file too big: ${file.size} bytes`);
       game.importShared(JSON.parse(await file.text()));
       chkSimulation.checked = false;
       showStatus(t('import.loaded', { file: file.name }));
     } catch (err) {
+      if (err instanceof LockedLevelError) {
+        const level = err.level, before = levels[levels.indexOf(level) - 1];
+        showStatus(t('link.locked', { number: level.number, name: level.name, before: before.name }), true);
+        return;
+      }
       // the details are for grown-ups debugging, not for the player
       console.warn('import failed', err);
       showStatus(t('import.failed', { file: file.name }), true);
@@ -1760,7 +1829,7 @@ document.addEventListener('DOMContentLoaded', function () {
       focused = step?.focus;
     }
     if (!step) return;
-    tutorial.step.textContent = `${step.n} / ${guided ? guided.of : 4}`;
+    setText(tutorial.step, `${step.n} / ${guided ? guided.of : 4}`);
     if (tutorial.text.textContent !== step.text) tutorial.text.textContent = step.text;
     const why = guided?.why ?? '';
     if (tutorial.why.textContent !== why) tutorial.why.textContent = why;
@@ -1807,7 +1876,8 @@ document.addEventListener('DOMContentLoaded', function () {
   /**
    * @param {DOMHighResTimeStamp} [now]
    */
-  function tick(now = performance.now()) {
+  /** One frame of the page: the game, the canvas and everything shown beside it. @param {number} now */
+  function tick(now) {
     const elapsed = lastFrame === undefined ? 0 : (now - lastFrame) / 1000;
     lastFrame = now;
     game.tick(elapsed);
@@ -1836,15 +1906,18 @@ document.addEventListener('DOMContentLoaded', function () {
     boxCost.classList.toggle('over', game.overBudget);
     goals.two.classList.toggle('met', !game.overBudget && game.cost <= game.level.stars.two);
     goals.three.classList.toggle('met', !game.overBudget && game.cost <= game.level.stars.three);
-    const share = game.cost / game.level.budget;
-    setStyle(barBudget, 'width', `${Math.min(1, share) * 100}%`);
-    barBudget.classList.toggle('near', share > 0.85 && !game.overBudget);
+    const bar = moneyBar(game.cost, game.level);
+    setStyle(barBudget, 'width', game.cost > 0 ? `max(12px, ${bar.fill * 100}%)` : '0px');
+    if (barMoney.dataset.color !== bar.color) barMoney.dataset.color = bar.color;
+    // the one-row toolbar shows Undo and Redo while building, Reset and the speed while testing
+    document.body.classList.toggle('testing', !game.isBuildMode);
+    document.body.classList.toggle('status-idle', !showsStatus(game));
+    fitTestWord();
     updateTooltip(tooltip, game.hoverInfo, canvas);
     updatePlaceTip();
     updateTutorial();
     updateReplayNote();
     updateSound();
-    requestAnimationFrame(tick);
   }
 
   // ---- sandbox: a level the player designs
@@ -2115,5 +2188,5 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 
   openSharedBridge();
-  tick();
+  frameLoop(tick)();
 });

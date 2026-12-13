@@ -33,7 +33,7 @@
  * @property {BestResult | undefined} best - best win on this level, including this one
  * @property {BestResult | undefined} previousBest
  * @property {boolean} newBest - this win beat the previous best (or is the first)
- * @property {"fell" | "crashed" | "hard landing" | "boat"} [reason] - how the first vehicle was
+ * @property {"fell" | "crashed" | "hard landing" | "steep" | "boat"} [reason] - how the first vehicle was
  *   lost, or "boat": the boat couldn't get through the drawbridge
  * @property {string} [lostVehicle] - failed: the kind of vehicle lost first (its id)
  * @property {{ material: string, label: string, kind: "deck" | "beam" | "cable", mode: "tension" | "compression", time: number, x: number, y: number }} [failure]

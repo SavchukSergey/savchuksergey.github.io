@@ -8,7 +8,7 @@
 //
 // SHELL must list every file in src/ (a test checks it); bump VERSION when that changes.
 
-const VERSION = 16;
+const VERSION = 20;
 /** How long a slow network may keep the player waiting when a kept copy could answer (ms). */
 const NETWORK_WAIT = 3000;
 const CACHE = `bridge-builder-v${VERSION}`;
@@ -30,11 +30,14 @@ const SHELL = [
   "js/confetti.mjs",
   "js/curve.mjs",
   "js/keys.mjs",
+  "js/layout.mjs",
   "js/daily.mjs",
   "js/dialogs.mjs",
   "js/drawbridge.mjs",
   "js/effects.mjs",
   "js/ending.mjs",
+  "js/focus.mjs",
+  "js/frame-loop.mjs",
   "js/engine/joint.mjs",
   "js/engine/link.mjs",
   "js/eval-ctx.mjs",
@@ -54,6 +57,7 @@ const SHELL = [
   "js/level-preview.mjs",
   "js/level.mjs",
   "js/looks.mjs",
+  "js/menu.mjs",
   "js/locales/en.mjs",
   "js/locales/ru.mjs",
   "js/locales/uk.mjs",
@@ -104,6 +108,13 @@ self.addEventListener("activate", (event) => {
   })());
 });
 
+/**
+ * Pages the kept copy answered (a slow network), by client id: their own files come from the
+ * kept copy too, so an old page never meets new code that looks for what it lacks.
+ * @type {Set<string>}
+ */
+const keptPages = new Set();
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin) return;
@@ -121,22 +132,34 @@ self.addEventListener("fetch", (event) => {
       // (the copy is taken at once, before the page starts reading the answer; a failed
       // put, say a full disk, must not turn a good answer into a failure)
       const copy = response.clone();
-      kept = cacheReady.then(cache => cache.put(request, copy)).catch(() => undefined);
+      // (kept without its ?query: lookups ignore it, so one copy per file is enough)
+      const key = new URL(request.url);
+      key.search = "";
+      kept = cacheReady.then(cache => cache.put(key.href, copy)).catch(() => undefined);
     }
     return response;
   });
   // keep the worker alive until the answer is kept, even after a kept copy has answered
   event.waitUntil(network.then(() => kept, () => undefined));
   event.respondWith((async () => {
-    // Only the page itself falls back to the kept copy when the network is slow: a module
-    // from the kept copy beside fresh ones could break their imports after a new version.
+    // Only the page itself falls back to the kept copy when the network is slow, and then its
+    // files come from the kept copy too. Any other file waits for the network: a kept module
+    // beside fresh ones, or a kept page beside new code, could break after a new version.
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
     try {
-      if (request.mode !== "navigate") return await network;
+      if (request.mode !== "navigate") {
+        if (keptPages.has(event.clientId)) return (await keptCopy()) ?? await network;
+        return await network;
+      }
       const slow = new Promise(resolve => { timer = setTimeout(resolve, NETWORK_WAIT); });
-      const first = await Promise.race([network, slow.then(() => keptCopy())]);
-      if (first) return first;
+      const first = await Promise.race([network, slow.then(async () => ({ kept: await keptCopy() }))]);
+      if (first && "kept" in first) {
+        if (first.kept) {
+          if (event.resultingClientId) keptPages.add(event.resultingClientId);
+          return first.kept;
+        }
+      } else if (first) return first;
       return await network; // slow, and nothing kept: wait for it after all
     } catch (err) {
       const copy = await keptCopy(); // offline

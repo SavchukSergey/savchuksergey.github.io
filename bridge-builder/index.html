@@ -4,6 +4,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Everything comes from this site: no other scripts, styles, fonts or requests. (Inline
+       styles: a few style= attributes, and the ones the script sets.) -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <title data-i18n="ui.pageTitle">Bridge Builder Game</title>
   <meta name="description" content="A bridge-building physics puzzle: span the gap within budget, then send the traffic over.">
   <meta name="theme-color" content="#121a24">
@@ -47,6 +50,14 @@
       <symbol id="icon-lock" viewBox="0 0 24 24"><path d="M6 11h12v9H6zm2.5 0V8a3.5 3.5 0 0 1 7 0v3" /></symbol>
       <symbol id="icon-levels" viewBox="0 0 24 24"><path d="M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z" /></symbol>
       <symbol id="icon-clock" viewBox="0 0 24 24"><path d="M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18" /></symbol>
+      <symbol id="icon-more" viewBox="0 0 24 24"><path class="solid" d="M12 3.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4m0 6.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4m0 6.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4" /></symbol>
+      <symbol id="icon-fun" viewBox="0 0 24 24"><path d="M12 11a1.5 1.5 0 1 0 0 .01M12 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16m0 0v16M4 11h16M6.3 5.3l11.4 11.4m0-11.4L6.3 16.7M8 22l4-11 4 11" /></symbol>
+      <symbol id="icon-tap" viewBox="0 0 24 24"><path d="M12 11a1 1 0 1 0 0 .01M12 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12" /></symbol>
+      <symbol id="icon-cancel" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M9 9l6 6m0-6-6 6" /></symbol>
+      <symbol id="icon-hold" viewBox="0 0 24 24"><path d="M12 11a1 1 0 1 0 0 .01M12 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2a9 9 0 1 0 0 18 9 9 0 0 0 0-18" /></symbol>
+      <symbol id="icon-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3" /></symbol>
+      <symbol id="icon-pan" viewBox="0 0 24 24"><path d="M3 12h18M7 8l-4 4 4 4m10-8 4 4-4 4" /></symbol>
+      <symbol id="icon-pinch" viewBox="0 0 24 24"><path d="M10 10 4 4m0 5V4h5m5 10 6 6m0-5v5h-5" /></symbol>
       <symbol id="icon-truck" viewBox="0 0 24 24"><path d="M2 6h12v10H2zm12 4h4l3 3v3h-7M6.5 19a2 2 0 1 0 0-.01M17.5 19a2 2 0 1 0 0-.01" /></symbol>
     </defs>
   </svg>
@@ -65,6 +76,9 @@
       aria-haspopup="dialog" aria-expanded="false" aria-controls="levels">
       <svg class="icon"><use href="#icon-levels" /></svg>
       <span id="level-button-name"></span>
+      <!-- (a phone's one-row toolbar: the level's number, or a picture for one without) -->
+      <span id="level-button-number" class="level-number" aria-hidden="true"></span>
+      <svg class="icon level-picture" aria-hidden="true"><use id="level-button-picture" href="#icon-fun" /></svg>
       <svg class="icon chevron"><use href="#icon-chevron" /></svg>
     </button>
 
@@ -96,10 +110,10 @@
 
     <div class="group">
       <button type="button" id="undo" class="btn icon-only" title="Undo (Ctrl+Z)" data-i18n-title="ui.undoTitle" aria-label="Undo" data-i18n-aria="ui.undo" disabled>
-        <svg class="icon"><use href="#icon-undo" /></svg>
+        <svg class="icon"><use href="#icon-undo" /></svg><span class="word" aria-hidden="true" data-i18n="ui.undo">Undo</span>
       </button>
       <button type="button" id="redo" class="btn icon-only" title="Redo (Ctrl+Y)" data-i18n-title="ui.redoTitle" aria-label="Redo" data-i18n-aria="ui.redo" disabled>
-        <svg class="icon"><use href="#icon-redo" /></svg>
+        <svg class="icon"><use href="#icon-redo" /></svg><span class="word" aria-hidden="true" data-i18n="ui.redo">Redo</span>
       </button>
       <input type="checkbox" id="toggle-snap" class="visually-hidden" checked />
       <label for="toggle-snap" class="btn toggle advanced" title="New dots snap to a 1 m grid (hold Alt to place them anywhere)" data-i18n-title="ui.snapTitle">
@@ -145,6 +159,27 @@
         <svg class="icon"><use href="#icon-settings" /></svg>
       </button>
     </div>
+
+    <!-- the one-row toolbar (below 1100 px): what isn't in the row is in this menu -->
+    <button type="button" id="toolbar-more" class="btn icon-only toolbar-more" title="More" data-i18n-title="ui.more" aria-label="More" data-i18n-aria="ui.more"
+      aria-haspopup="menu" aria-expanded="false" aria-controls="toolbar-menu">
+      <svg class="icon"><use href="#icon-more" /></svg>
+    </button>
+    <div id="toolbar-menu" class="toolbar-menu" role="menu" aria-labelledby="toolbar-more" hidden>
+      <button type="button" class="menu-item when-narrow" role="menuitem" data-click="redo" tabindex="-1"><svg class="icon"><use href="#icon-redo" /></svg><span data-i18n="ui.redo">Redo</span></button>
+      <hr class="when-narrow" />
+      <button type="button" class="menu-item when-narrow advanced" role="menuitemcheckbox" data-check="toggle-follow" aria-checked="false" tabindex="-1"><svg class="icon"><use href="#icon-follow" /></svg><span data-i18n="ui.follow">Follow</span></button>
+      <button type="button" class="menu-item advanced" role="menuitemcheckbox" data-check="toggle-snap" aria-checked="false" tabindex="-1"><svg class="icon"><use href="#icon-grid" /></svg><span data-i18n="ui.snap">Snap</span></button>
+      <button type="button" class="menu-item when-narrow advanced" role="menuitemcheckbox" data-check="toggle-mirror" aria-checked="false" tabindex="-1"><svg class="icon"><use href="#icon-mirror" /></svg><span data-i18n="ui.mirror">Mirror</span></button>
+      <button type="button" class="menu-item advanced" role="menuitemcheckbox" data-check="toggle-stress" aria-checked="false" tabindex="-1"><svg class="icon"><use href="#icon-stress" /></svg><span data-i18n="ui.stress">Stress view</span></button>
+      <button type="button" class="menu-item" role="menuitemcheckbox" data-check="toggle-sound" aria-checked="false" tabindex="-1"><svg class="icon"><use href="#icon-sound" /></svg><span data-i18n="ui.sound">Sound</span></button>
+      <hr />
+      <button type="button" class="menu-item" role="menuitem" data-click="new-structure" tabindex="-1"><svg class="icon"><use href="#icon-restart" /></svg><span data-i18n="ui.restart">Restart</span></button>
+      <button type="button" class="menu-item" role="menuitem" data-click="share-structure" tabindex="-1"><svg class="icon"><use href="#icon-link" /></svg><span data-i18n="ui.share">Share</span></button>
+      <button type="button" class="menu-item advanced not-phone" role="menuitem" data-click="export-structure" tabindex="-1"><svg class="icon"><use href="#icon-download" /></svg><span data-i18n="ui.export">Export</span></button>
+      <button type="button" class="menu-item advanced not-phone" role="menuitem" data-click="import-structure" tabindex="-1"><svg class="icon"><use href="#icon-upload" /></svg><span data-i18n="ui.import">Import</span></button>
+      <button type="button" class="menu-item" role="menuitem" data-click="settings-button" tabindex="-1"><svg class="icon"><use href="#icon-settings" /></svg><span data-i18n="ui.settings">Settings</span></button>
+    </div>
   </header>
 
   <aside id="material-panel">
@@ -168,14 +203,23 @@
         <span class="label" data-i18n="ui.cost">Cost</span>
         <span id="cost-value" class="value"></span>
       </div>
-      <div class="budget-bar"><div id="budget-fill"></div></div>
+      <!-- the money as a bar, the star prices marked on it (the words above and below say it all) -->
+      <div class="budget-bar" id="money-bar" data-color="three" aria-hidden="true">
+        <span class="bar-stars three">&#9733;&#9733;&#9733;</span>
+        <span class="bar-stars two">&#9733;&#9733;</span>
+        <div class="bar-track"><div id="budget-fill"></div></div>
+        <i class="bar-mark three"></i><i class="bar-mark two"></i>
+      </div>
       <div class="budget-row small">
         <span data-i18n="ui.money">Money</span>
         <span id="budget-value"></span>
       </div>
       <div class="goals">
-        <div class="goal" id="goal-two" title="Two stars" data-i18n-title="ui.twoStars"><span class="mini-stars" data-stars="2"></span><span></span></div>
-        <div class="goal" id="goal-three" title="Three stars" data-i18n-title="ui.threeStars"><span class="mini-stars" data-stars="3"></span><span></span></div>
+        <!-- (cheapest first, as the marks on the bar read) -->
+        <div class="goal-prices">
+          <div class="goal" id="goal-three" title="Three stars" data-i18n-title="ui.threeStars"><span class="goal-stars">&#9733;&#9733;&#9733;</span><span></span></div>
+          <div class="goal" id="goal-two" title="Two stars" data-i18n-title="ui.twoStars"><span class="goal-stars">&#9733;&#9733;</span><span></span></div>
+        </div>
         <div class="goal best" id="best" title="Your cheapest bridge that worked on this level" data-i18n-title="ui.bestTitle"></div>
         <div class="goal friend-goal" id="friend-goal" hidden>
           <span id="friend-goal-text"></span>
@@ -185,7 +229,7 @@
       </div>
     </section>
 
-    <section>
+    <section class="materials-section">
       <h2 data-i18n="ui.materials">Materials</h2>
       <div class="materials">
         <label class="material-option" id="material-road" title="The road that cars drive on" data-i18n-title="ui.mat.road">
@@ -314,14 +358,15 @@
     <details id="help" open>
       <summary data-i18n="ui.controls">Controls</summary>
       <p data-i18n-html="ui.helpIntro">Get every car to the flag without spending too much. Press <b>Test</b> to try your bridge.</p>
-      <dl class="touch-help">
-        <dt data-i18n="ui.touch0">Tap</dt><dd data-i18n="ui.touch0.do">a dot, then where the piece should end (or slide your finger there)</dd>
-        <dt data-i18n="ui.touch1">Tap the start</dt><dd data-i18n="ui.touch1.do">cancel</dd>
-        <dt data-i18n="ui.touch2">Hold</dt><dd data-i18n="ui.touch2.do">delete a piece</dd>
-        <dt data-i18n="ui.touch3">Drag a dot</dt><dd data-i18n="ui.touch3.do">move it</dd>
-        <dt data-i18n="ui.touch4">Drag</dt><dd data-i18n="ui.touch4.do">look around</dd>
-        <dt data-i18n="ui.touch5">Pinch</dt><dd data-i18n="ui.touch5.do">zoom in and out</dd>
-      </dl>
+<!-- a picture and a line for each gesture, big enough for a child to take in at a glance -->
+      <ul class="touch-help">
+        <li><svg class="icon" aria-hidden="true"><use href="#icon-tap" /></svg><span><b data-i18n="ui.touch0">Tap</b>: <span data-i18n="ui.touch0.do">a dot, then where the piece should end (or slide your finger there)</span></span></li>
+        <li><svg class="icon" aria-hidden="true"><use href="#icon-cancel" /></svg><span><b data-i18n="ui.touch1">Tap the start</b>: <span data-i18n="ui.touch1.do">cancel</span></span></li>
+        <li><svg class="icon" aria-hidden="true"><use href="#icon-hold" /></svg><span><b data-i18n="ui.touch2">Hold</b>: <span data-i18n="ui.touch2.do">delete a piece</span></span></li>
+        <li><svg class="icon" aria-hidden="true"><use href="#icon-move" /></svg><span><b data-i18n="ui.touch3">Drag a dot</b>: <span data-i18n="ui.touch3.do">move it</span></span></li>
+        <li><svg class="icon" aria-hidden="true"><use href="#icon-pan" /></svg><span><b data-i18n="ui.touch4">Drag</b>: <span data-i18n="ui.touch4.do">look around</span></span></li>
+        <li><svg class="icon" aria-hidden="true"><use href="#icon-pinch" /></svg><span><b data-i18n="ui.touch5">Pinch</b>: <span data-i18n="ui.touch5.do">zoom in and out</span></span></li>
+      </ul>
       <dl class="mouse-help">
         <dt data-i18n="ui.mouse0">Click</dt><dd data-i18n="ui.mouse0.do">a dot, then where the piece should end</dd>
         <dt data-i18n-html="ui.mouse1"><kbd>Right-click</kbd></dt><dd data-i18n="ui.mouse1.do">delete a piece / cancel</dd>
@@ -510,25 +555,33 @@
       <div id="result-compare" class="result-compare" hidden>
         <p id="result-compare-text"></p>
       </div>
+      <!-- one big button for what comes next, the others small under it (main.js puts each in its place) -->
       <div class="result-actions">
-        <button type="button" id="result-replay" class="btn" title="Watch the moment it broke again, in slow motion" data-i18n-title="ui.replayTitle"><svg class="icon"><use href="#icon-play" /></svg><span data-i18n="ui.replay">Watch it break</span></button>
-        <button type="button" id="result-help" class="btn"><svg class="icon"><use href="#icon-bulb" /></svg><span></span></button>
-        <button type="button" id="result-retry" class="btn"><svg class="icon"><use href="#icon-reset" /></svg><span></span></button>
-        <button type="button" id="result-next" class="btn primary"><span data-i18n="ui.nextLevel">Next level</span><svg class="icon"><use href="#icon-next" /></svg></button>
+        <div class="result-main" id="result-main"></div>
+        <div class="result-others" id="result-others">
+          <button type="button" id="result-replay" class="btn" title="Watch the moment it broke again, in slow motion" data-i18n-title="ui.replayTitle"><svg class="icon"><use href="#icon-play" /></svg><span data-i18n="ui.replay">Watch it break</span></button>
+          <button type="button" id="result-help" class="btn"><svg class="icon"><use href="#icon-bulb" /></svg><span></span></button>
+          <button type="button" id="result-retry" class="btn"><svg class="icon"><use href="#icon-reset" /></svg><span></span></button>
+          <button type="button" id="result-next" class="btn"><span data-i18n="ui.nextLevel">Next level</span><svg class="icon"><use href="#icon-next" /></svg></button>
+        </div>
       </div>
-      <div class="result-tools" id="result-tools">
-        <button type="button" id="result-picture" class="btn chip" title="A picture of your bridge to keep" data-i18n-title="postcard.makeTitle"><svg class="icon"><use href="#icon-camera" /></svg><span data-i18n="postcard.short">Picture</span></button>
-        <button type="button" id="result-share" class="btn chip" title="Copy a link that opens this bridge" data-i18n-title="ui.shareTitle"><svg class="icon"><use href="#icon-link" /></svg><span data-i18n="ui.share">Share</span></button>
-        <button type="button" id="result-friend" class="btn chip" title="Copy a link that dares a friend to build this level for less" data-i18n-title="friend.shareTitle"><svg class="icon"><use href="#icon-star" /></svg><span data-i18n="friend.share">Challenge a friend</span></button>
-        <button type="button" id="result-compare-show" class="btn chip" title="See the hint bridge drawn over yours" data-i18n-title="compare.title"><svg class="icon"><use href="#icon-bulb" /></svg><span data-i18n="compare.show">Compare</span></button>
-        <button type="button" id="result-score-open" class="btn chip"><svg class="icon"><use href="#icon-trophy" /></svg><span></span></button>
+      <!-- the picture, sharing, comparing, a friend's challenge and the scoreboard: put away until asked for -->
+      <button type="button" id="result-more" class="btn result-more" aria-expanded="false" aria-controls="result-more-box"><span data-i18n="ui.more">More</span><svg class="icon chevron"><use href="#icon-chevron" /></svg></button>
+      <div id="result-more-box" class="result-more-box" hidden>
+        <div class="result-tools" id="result-tools">
+          <button type="button" id="result-picture" class="btn chip" title="A picture of your bridge to keep" data-i18n-title="postcard.makeTitle"><svg class="icon"><use href="#icon-camera" /></svg><span data-i18n="postcard.short">Picture</span></button>
+          <button type="button" id="result-share" class="btn chip" title="Copy a link that opens this bridge" data-i18n-title="ui.shareTitle"><svg class="icon"><use href="#icon-link" /></svg><span data-i18n="ui.share">Share</span></button>
+          <button type="button" id="result-friend" class="btn chip" title="Copy a link that dares a friend to build this level for less" data-i18n-title="friend.shareTitle"><svg class="icon"><use href="#icon-star" /></svg><span data-i18n="friend.share">Challenge a friend</span></button>
+          <button type="button" id="result-compare-show" class="btn chip" title="See the hint bridge drawn over yours" data-i18n-title="compare.title"><svg class="icon"><use href="#icon-bulb" /></svg><span data-i18n="compare.show">Compare</span></button>
+          <button type="button" id="result-score-open" class="btn chip"><svg class="icon"><use href="#icon-trophy" /></svg><span></span></button>
+        </div>
+        <form id="result-score" class="result-score" hidden>
+          <label for="result-score-name" data-i18n="score.who">Who built it?</label>
+          <input type="text" id="result-score-name" maxlength="20" autocomplete="off" spellcheck="false" />
+          <button type="submit" class="btn primary" data-i18n="score.add">Add to the scoreboard</button>
+        </form>
+        <p id="result-score-done" class="result-score-done" hidden><span id="result-score-done-text"></span> <button type="button" id="result-score-change" class="link-button"></button></p>
       </div>
-      <form id="result-score" class="result-score" hidden>
-        <label for="result-score-name" data-i18n="score.who">Who built it?</label>
-        <input type="text" id="result-score-name" maxlength="20" autocomplete="off" spellcheck="false" />
-        <button type="submit" class="btn primary" data-i18n="score.add">Add to the scoreboard</button>
-      </form>
-      <p id="result-score-done" class="result-score-done" hidden><span id="result-score-done-text"></span> <button type="button" id="result-score-change" class="link-button"></button></p>
     </div>
   </div>
 
@@ -670,15 +723,17 @@
     <p id="replay-note-tip"></p>
   </div>
 
-  <div id="place-tip" role="status" hidden>
+  <!-- (not a live region: it changes with every pointer move) -->
+  <div id="place-tip" hidden>
     <div id="place-tip-what"></div>
     <div id="place-tip-left"></div>
   </div>
 
-  <div id="tutorial" role="status" hidden>
+  <div id="tutorial" hidden>
     <span id="tutorial-step" class="tutorial-step"></span>
     <div class="tutorial-body">
-      <p id="tutorial-text"></p>
+      <!-- the step's words are read out when they change; not the buttons, nor the counter -->
+      <p id="tutorial-text" role="status"></p>
       <p id="tutorial-why" hidden></p>
     </div>
     <button type="button" class="btn icon-only speak tutorial-speak" data-speak="#tutorial-text, #tutorial-why" title="Read it to me" data-i18n-title="ui.readAloud" aria-label="Read it to me" data-i18n-aria="ui.readAloud"><svg class="icon"><use href="#icon-speak" /></svg></button>
@@ -692,7 +747,7 @@
     <div id="link-tooltip-load"></div>
   </div>
 
-  <script type="module" src="js/main.js" crossorigin="anonymous"></script>
+  <script type="module" src="js/main.js"></script>
 </body>
 
 </html>

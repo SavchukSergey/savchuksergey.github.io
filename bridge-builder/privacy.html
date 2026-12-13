@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="theme-color" content="#121a24">
   <title>Bridge Builder: privacy</title>
   <style>
@@ -24,15 +25,20 @@
   <h1>Privacy</h1>
   <p class="muted">Bridge Builder, on the web and as an app. Last updated 13 December 2026.</p>
 
-  <p>Bridge Builder is a game for children and grown-ups. It collects nothing about you and
-    sends nothing anywhere. There are no accounts, no ads, no analytics and no tracking.</p>
+  <p>Bridge Builder is a game for children and grown-ups. It collects nothing about you, and
+    the game itself sends nothing anywhere. There are no accounts, no ads, no analytics and no
+    tracking. The few exceptions, all outside the game's own code, are listed below.</p>
 
   <h2>What stays on your device</h2>
   <p>To remember your game, Bridge Builder keeps a few things on your own device: your levels,
     stars and best prices, the bridge you are building, your settings (sound, language),
     badges, the names typed into the family scoreboard, and your bridges' names and colours.
-    They never leave the device. You can wipe them at any time with Settings, "Reset progress", or by
+    The game never sends them anywhere. You can wipe them at any time with Settings, "Reset progress", or by
     clearing the app's data (or the site's data in your browser).</p>
+  <p>On Android, if you have turned on your phone's own backup, Android copies the app's data
+    (these same things) to your Google account's backup, so your game comes back on a new
+    phone. That is Android's backup, under your Google account's settings; the game's maker
+    never sees it.</p>
 
   <h2>What you choose to share</h2>
   <p>When you press Share, Picture or Export, the game makes a link, a picture or a file of
@@ -40,8 +46,16 @@
     goes from there is up to you. A bridge link holds only the bridge itself.</p>
 
   <h2>Reading aloud and sound</h2>
-  <p>"Read it to me" uses your device's own text-to-speech voices. Sounds are made by the game
-    itself. Neither sends anything over the internet.</p>
+  <p>"Read it to me" uses your device's own text-to-speech voices; sounds are made by the
+    game itself. The game picks a voice that works offline when there is one. If the only voice
+    for your language is an online one (some browsers' "Google" voices, say), your browser or
+    phone sends the words being read, the game's own text, to that voice's provider. Nothing
+    about you is in them.</p>
+
+  <h2>The web game</h2>
+  <p>The web game is a set of files on GitHub Pages. Like any website, GitHub's servers see
+    the usual details of each request (your IP address, browser and the page asked for) to
+    serve it; see GitHub's privacy statement. The game uses no cookies.</p>
 
   <h2>Permissions</h2>
   <p>The Android app asks for no permissions. It does not use the internet, your location,

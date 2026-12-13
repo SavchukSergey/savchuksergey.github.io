@@ -582,6 +582,12 @@ export class GameCore {
   __pinch = undefined;
 
   /**
+   * Wall-clock milliseconds a frame may spend on physics ({@link FRAME_BUDGET_MS} on the
+   * page); none by default, so tests step the same on any machine.
+   */
+  frameBudgetMs = Infinity;
+
+  /**
    * Advances the simulation by the real time that passed since the previous frame, so it
    * runs at the same speed at any frame rate. Stiff structures need more (smaller)
    * substeps; the substep cap keeps the page responsive and slows the simulation down
@@ -598,7 +604,12 @@ export class GameCore {
       let simulated = 0;
       const vehicles = this.vehicles;
       const before = vehicles.map(v => ({ y: v.y, state: v.state }));
-      for (let i = 0; i < MAX_SUBSTEPS && simulated < target; i++) simulated += this.__substep();
+      const deadline = performance.now() + this.frameBudgetMs;
+      for (let i = 0; i < MAX_SUBSTEPS && simulated < target; i++) {
+        // (the clock is read now and then: reading it costs more than a small substep)
+        if (i % 25 === 24 && performance.now() > deadline) break;
+        simulated += this.__substep();
+      }
       this.__emitEffects(before);
       this.effects.step(simulated);
       if (this.follow && !this.__dragState?.moved && !this.__pinch) this.__followTraffic(simulated);
@@ -606,7 +617,7 @@ export class GameCore {
         this.result = this.__finishTest();
         this.onResult(this.result);
       }
-      // If the substep cap was hit, drop the backlog rather than chase it.
+      // If the substep cap or the time budget was hit, drop the backlog rather than chase it.
       this.__timeCarry = simulated >= target ? target - simulated : 0;
     }
   }
@@ -629,6 +640,11 @@ export class GameCore {
       const v = vehicles[pops[this.__popNext].vehicle];
       if (v?.popBalloon() && !this.replay?.seeking) this.effects.pop(v.x, v.y + 5.5);
       this.__popNext++;
+    }
+    // a level whose balloons pop by themselves, as each truck crosses
+    const over = this.level.popOver;
+    if (over) {
+      for (const v of vehicles) if (v.popOver(over) && !this.replay?.seeking) this.effects.pop(v.x, v.y + 5.5);
     }
     const loads = vehicles.flatMap(v => v.loads(this.evalCtx, this.scene));
     const dt = this.scene.tick(this.evalCtx, loads);

@@ -14,6 +14,14 @@ export const SIM_TIME_PER_FRAME = 1 / 60;
  */
 export const MAX_FRAME_TIME = 0.1;
 export const MAX_SUBSTEPS = 1000;
+/**
+ * Wall-clock time (ms) a frame may spend on physics, leaving the rest of a 60 Hz frame for
+ * drawing: a very stiff or very big bridge then runs slower than real time instead of
+ * dragging the frame rate down with it. (Results don't change: each substep's length
+ * comes from the bridge, not from the frame.) The page and the app set it; tests run
+ * without one, frame for frame.
+ */
+export const FRAME_BUDGET_MS = 10;
 /** Simulation speeds the player can pick: simulated seconds per real second. */
 export const SPEEDS = [0.5, 1, 2, 4];
 /** A hint is offered after this many tests on a level end without a win: at once, for younger players. */

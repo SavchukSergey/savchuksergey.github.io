@@ -17,6 +17,7 @@ export function failureTip(result, track = 'road') {
     if (result.roadAcross === false) return t(track === 'rail' ? 'tip.gapTrack' : 'tip.gapRoad');
     if (result.reason === 'crashed') return t('tip.crashed');
     if (result.reason === 'hard landing') return t('tip.hardLanding');
+    if (result.reason === 'steep') return t('tip.steep');
     return t('tip.sagged');
   }
   const what = f.label.toLowerCase();
@@ -55,8 +56,8 @@ export const LEVEL_HINTS = {
   freight: 'Cables stretch too much under this heavy train. Build triangles about 6 m tall, out of light steel, on top of the track.',
   drawbridge: 'Stand a light steel post, 14 m tall, on the middle dot, with a thin cable from its top to the dot behind. Lay one road piece from the middle dot to the far edge, without joining it to the other side. Then a Winch from the top of the post to the end of the road.',
   mountain: 'Like River pier: two rows of triangles on the track, meeting over two leaning steel pieces on the rock.',
-  'balloon-party': 'One long piece of Road, from one side to the other, holds the trucks while their balloons carry them. Pop the balloons and see!',
-  'elephant-parade': 'One piece of Road across the river is enough for the whole parade.',
+  'balloon-party': 'By the middle of the river every balloon has popped, so the bridge must hold a whole 30 t truck. Lay the Road in 10 m pieces and build light steel triangles 4 m tall on top.',
+  'elephant-parade': 'Jelly alone sags under the parade. Lay it in 10 m pieces and build wooden triangles 3 m tall on top.',
   'rainbow-bridge': 'Press the Straight button until it says Arch. Pick Wood and build an arch from one low rock to the other. Then a straight Road on top, held up by wooden posts standing on the arch.',
   'moon-bridge': 'On the Moon, one long piece of Road from one side to the other is enough.',
   'dino-crossing': 'A plain road bends too much under the dinosaurs. Lay the road in 10 m pieces and build triangles 6 m tall on top, out of light steel, with cables for the slanted pieces.',

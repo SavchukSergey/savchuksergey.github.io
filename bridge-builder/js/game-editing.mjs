@@ -461,8 +461,10 @@ export class GameEditing extends GameLevels {
       }
       for (const { a, b, material } of clip.links) {
         const ja = placed[a], jb = placed[b];
-        if (ja === jb || this.scene.hasLink(ja, jb)) continue;
-        const link = new Link(ja, jb, Object.hasOwn(materials, material) ? materials[material] : steel);
+        const kind = Object.hasOwn(materials, material) ? materials[material] : steel;
+        // (copied on another level: what this one doesn't offer stays behind)
+        if (ja === jb || this.scene.hasLink(ja, jb) || !this.level.offers(kind)) continue;
+        const link = new Link(ja, jb, kind);
         link.preEval();
         this.scene.links.push(link);
         added = true;

@@ -35,6 +35,8 @@ import { renderAbutment, renderFlag, renderGround, renderTrees, renderValley, re
  * @property {import("./themes.mjs").ThemeId} [theme] - scenery look; summer by default
  * @property {import("./wind.mjs").WindId} [wind] - wind on the bridge in a test; calm by default
  * @property {import("./quake.mjs").QuakeId} [quake] - an earthquake in a test; none by default
+ * @property {[number, number]} [popOver] - fun mode: a balloon truck's balloons pop by
+ *   themselves, evenly, as it drives from the first x to the second
  * @property {() => import("./scene.js").SavedStructure} [example] - starting structure
  *   instead of bare anchors
  * @property {import("./drawbridge.mjs").DrawbridgeSpec} [drawbridge] - a boat sails through
@@ -87,6 +89,8 @@ export class Level {
     this.quake = opts.quake ?? "none";
     /** @type {string[] | undefined} */
     this.materials = opts.materials;
+    /** @type {[number, number] | undefined} */
+    this.popOver = opts.popOver;
   }
 
   /**
@@ -641,14 +645,15 @@ levels.forEach((level, i) => { level.number = i + 1; });
 export const balloonPartyLevel = new Level({
   id: "balloon-party",
   name: "Balloon party",
-  description: "Two trucks held up by balloons. Build a road, press Test, then tap a truck to pop its balloons. Will your bridge hold it now?",
+  description: "Two trucks held up by balloons. Over the river the sun is hot, and the balloons pop one by one! Build a bridge that still holds a truck with none left. (Tap a truck to pop them yourself.)",
   terrain: cliffs(-20, 20),
   anchors: [{ x: -30, y: 10 }, { x: -20, y: 10 }, { x: 20, y: 10 }, { x: 30, y: 10 }],
   startX: -26,
   finishX: 28,
   convoy: ["balloon", "balloon"],
+  popOver: [-20, 0],
   budget: 30000,
-  stars: { two: 20000, three: 15000 },
+  stars: { two: 22000, three: 18000 },
   view: { x0: -45, x1: 45, y: 15 },
   water: 4,
   theme: "summer",
@@ -659,15 +664,16 @@ export const balloonPartyLevel = new Level({
 export const elephantParadeLevel = new Level({
   id: "elephant-parade",
   name: "Elephant parade",
-  description: "Five elephants want to cross the river, trunk to tail. Build them a bridge strong enough for the whole parade.",
+  description: "Five elephants want to cross the river, trunk to tail, but today the road is made of jelly! Hold the wobbly road up with wood, light steel or cable.",
   terrain: cliffs(-10, 10),
   anchors: [{ x: -20, y: 10 }, { x: -10, y: 10 }, { x: 10, y: 10 }, { x: 20, y: 10 }],
   startX: -17,
   finishX: 18,
   convoy: ["elephant", "elephant", "elephant", "elephant", "elephant"],
   vehicleGap: 1.5,
-  budget: 30000,
-  stars: { two: 20000, three: 15000 },
+  materials: ["jelly", "wood", "steel-light", "cable"],
+  budget: 4000,
+  stars: { two: 3000, three: 2500 },
   view: { x0: -30, x1: 30, y: 12 },
   water: 5,
   theme: "desert",

@@ -23,6 +23,13 @@ const FALL_LIMIT = 20;
 export const MAX_SAFE_DROP = 4;
 /** m/s²: the landing speed is measured against a fall on Earth. */
 const EARTH_GRAVITY = 9.81;
+/**
+ * The steepest road a vehicle can climb, as the sine of its angle: about 35° on tyres, 20°
+ * on rails (well past any real road or railway, but a child's ramp can be steeper still).
+ */
+export const MAX_CLIMB = { road: 0.573576436351046, rail: 0.3420201433256687 }; // sin 35°, sin 20°
+/** Seconds a vehicle waits at the foot of a road too steep to climb before the test is lost. */
+export const STALL_LIMIT = 3;
 
 /**
  * @typedef {"waiting" | "driving" | "falling" | "crossed" | "fell"} VehicleState
@@ -50,6 +57,19 @@ const EARTH_GRAVITY = 9.81;
  */
 const FINISH_REAR_OFFSET = 6;
 
+/**
+ * How many of a truck's `n` balloons have popped by themselves once it is at `x`, on a level
+ * where they pop evenly from `over[0]` to `over[1]` (the first at the start, the last at
+ * the end).
+ * @param {[number, number]} over @param {number} n @param {number} x
+ */
+export function balloonsPoppedBy(over, n, x) {
+  const [x0, x1] = over;
+  if (x < x0) return 0;
+  if (n <= 1 || x >= x1) return n;
+  return Math.min(n, Math.floor((x - x0) / ((x1 - x0) / (n - 1))) + 1);
+}
+
 export class Vehicle {
   /** @type {VehicleState} */
   state = "waiting";
@@ -57,10 +77,13 @@ export class Vehicle {
   /** Height the current fall started from. */
   fallStartY = 0;
   /**
-   * Why the truck was lost: fell into the gap, drove into a cliff face, or landed too hard.
-   * @type {"fell" | "crashed" | "hard landing" | undefined}
+   * Why the truck was lost: fell into the gap, drove into a cliff face, landed too hard, or
+   * stood stuck at the foot of a road too steep to climb.
+   * @type {"fell" | "crashed" | "hard landing" | "steep" | undefined}
    */
   lostReason = undefined;
+  /** Seconds it has stood at the foot of a road too steep to climb. */
+  stalled = 0;
   /** @type {RoadContact | undefined} */
   contact = undefined;
 
@@ -111,6 +134,17 @@ export class Vehicle {
     return true;
   }
 
+  /**
+   * A level whose balloons pop by themselves ({@link import("./level.mjs").Level#popOver}):
+   * pops the next one if the vehicle has driven past its spot.
+   * @param {[number, number]} over
+   * @returns {boolean} whether one popped
+   */
+  popOver(over) {
+    const n = this.type.balloons ?? 0;
+    return n > 0 && this.balloons > n - balloonsPoppedBy(over, n, this.x) && this.popBalloon();
+  }
+
   get finished() {
     return this.state === "crossed" || this.state === "fell";
   }
@@ -131,18 +165,36 @@ export class Vehicle {
     const press = -this.mass * evalCtx.gravity.y * cos * this.weightShare; // N, square to the road
     // into the deck, and back along it: -press × normal - traction × tangent
     const fx = press * sin - this.traction * cos, fy = -press * cos - this.traction * sin;
-    /** @type {JointLoad[]} */
-    const out = [];
+    const rise = cos > 1e-6 ? sin / cos : 0; // per metre ahead
+    /** @type {{ road: RoadContact, share: number }[]} */
+    const onRoad = [];
+    let held = 0; // the shares of the axles on something: road or bank
     for (const { dx, share } of this.type.axles) {
       const x = this.x + dx;
-      // the road under this axle, near the height the vehicle is at (allowing for slopes)
+      // the road under this axle, near the height the slope under the vehicle puts it at
+      const expect = this.y + dx * rise;
       const reach = STEP_UP + Math.abs(dx) * 0.3;
-      const road = findRoad(scene, x, this.y + reach, this.type.track);
-      if (!road || road.y < this.y - reach - STEP_DOWN) continue;
+      const lowest = expect - reach - STEP_DOWN;
+      const road = findRoad(scene, x, expect + reach, this.type.track);
       const ground = this.level.groundAt(x);
-      if (ground !== undefined && ground > road.y + 1e-6) continue; // on the bank
-      const { link, t } = road;
-      const a = share * (1 - t), b = share * t;
+      const onBank = ground !== undefined && ground >= lowest && ground <= expect + reach;
+      if (road && road.y >= lowest && !(onBank && /** @type {number} */ (ground) > road.y + 1e-6)) {
+        onRoad.push({ road, share });
+        held += share;
+      } else if (onBank) {
+        held += share; // (its weight is on the ground)
+      }
+      // else over a gap: the axles that are on something carry its share
+    }
+    if (!held && this.contact) {
+      // no axle on anything, but the middle is on the road (a short piece under a long vehicle)
+      onRoad.push({ road: this.contact, share: 1 });
+      held = 1;
+    }
+    /** @type {JointLoad[]} */
+    const out = [];
+    for (const { road: { link, t }, share } of onRoad) {
+      const a = share / held * (1 - t), b = share / held * t;
       out.push({ joint: link.a, fx: fx * a, fy: fy * a }, { joint: link.b, fx: fx * b, fy: fy * b });
     }
     return out;
@@ -169,7 +221,9 @@ export class Vehicle {
       this.state = "driving";
     }
 
-    this.x += this.speed * dt;
+    // along the road: the slope takes its share of the speed
+    const step = this.speed * this.grade().cos * dt;
+    this.x += step;
 
     if (this.state === "falling") {
       this.vy += evalCtx.gravity.y * this.weightShare * dt; // (balloons slow the fall)
@@ -202,7 +256,21 @@ export class Vehicle {
       return;
     }
 
-    const support = this.__support(scene, this.y + STEP_UP);
+    let support = this.__support(scene, this.y + STEP_UP);
+    if (support?.road && slope(support.road.link).sin > MAX_CLIMB[this.type.track]) {
+      // too steep to climb: it stays at the foot of it, and in the end the test is lost
+      // (unless the bridge gives way first)
+      this.x -= step;
+      this.speed = 0;
+      this.stalled += dt;
+      if (this.stalled > STALL_LIMIT) {
+        this.__lose("steep");
+        return;
+      }
+      support = this.__support(scene, this.y + STEP_UP);
+    } else {
+      this.stalled = 0;
+    }
     if (!support || support.y < this.y - STEP_DOWN) {
       this.state = "falling";
       this.fallStartY = this.y;
@@ -226,16 +294,11 @@ export class Vehicle {
    * @returns {{ sin: number, cos: number }}
    */
   grade() {
-    if (!this.contact) return { sin: 0, cos: 1 };
-    const { a, b } = this.contact.link;
-    const dx = b.position.x - a.position.x, dy = b.position.y - a.position.y;
-    const len = Math.hypot(dx, dy) * Math.sign(dx); // the link may run right to left
-    if (!len) return { sin: 0, cos: 1 }; // (a road piece pushed straight up and down)
-    return { sin: dy / len, cos: dx / len };
+    return this.contact ? slope(this.contact.link) : { sin: 0, cos: 1 };
   }
 
   /**
-   * @param {"fell" | "crashed" | "hard landing"} reason
+   * @param {"fell" | "crashed" | "hard landing" | "steep"} reason
    */
   __lose(reason) {
     this.state = "fell";
@@ -315,6 +378,18 @@ export class Vehicle {
   __tilt = 0;
 }
 
+
+/**
+ * A road piece's slope, as sine and cosine of its angle, positive uphill to the right.
+ * @param {import("./engine/link.mjs").Link} link
+ * @returns {{ sin: number, cos: number }}
+ */
+function slope({ a, b }) {
+  const dx = b.position.x - a.position.x, dy = b.position.y - a.position.y;
+  const len = Math.hypot(dx, dy) * Math.sign(dx); // the link may run right to left
+  if (!len) return { sin: 0, cos: 1 }; // (a road piece pushed straight up and down)
+  return { sin: dy / len, cos: dx / len };
+}
 
 /**
  * The highest deck surface of the given kind (road, or rail for trains) under x that is no

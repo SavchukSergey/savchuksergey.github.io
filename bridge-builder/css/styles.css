@@ -10,6 +10,8 @@
   --ok: #4cc27a;
   --bad: #ff6b5e;
   --radius: 8px;
+  /* the side panel beside the bridge: room for the bigger words, but the bridge keeps most */
+  --panel-width: min(260px, 42vw);
 }
 
 * {
@@ -345,7 +347,7 @@ input:checked + .btn.toggle {
   right: 0;
   bottom: 0;
   z-index: 9;
-  width: 232px;
+  width: var(--panel-width);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -377,8 +379,23 @@ input:checked + .btn.toggle {
 }
 
 #level-description {
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 16px;
+  line-height: 1.35;
+}
+
+/* the convoy: a plain badge, in words a child can read */
+.level-card .facts .chip {
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--glass-border);
+  color: var(--text);
+  font-size: 15px;
+}
+
+.level-card .facts .chip .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
 }
 
 .budget {
@@ -396,23 +413,38 @@ input:checked + .btn.toggle {
 }
 
 .budget-row .label {
+  font-size: 16px;
   color: var(--muted);
 }
 
 .budget-row .value {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 700;
 }
 
 .budget-row.small {
-  font-size: 12px;
+  font-size: 14px;
   color: var(--muted);
 }
 
+/* the money as a bar a child can read without the numbers: it fills as the bridge costs
+   more, green while it is cheap enough for three stars, yellow for two, orange up to the
+   money there is and red past it; the star prices are marks on it (set from main.js) */
 .budget-bar {
-  height: 6px;
-  margin: 7px 0 5px;
-  border-radius: 3px;
+  --three: 0.6;
+  --two: 0.8;
+  position: relative;
+  height: 30px;
+  margin: 4px 0 3px;
+}
+
+.bar-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 12px;
+  border-radius: 6px;
   background: rgba(255, 255, 255, 0.1);
   overflow: hidden;
 }
@@ -420,17 +452,53 @@ input:checked + .btn.toggle {
 #budget-fill {
   height: 100%;
   width: 0;
-  border-radius: 3px;
+  border-radius: 6px;
   background: var(--ok);
   transition: width 0.2s, background-color 0.2s;
 }
 
-#budget-fill.near {
+.budget-bar[data-color="two"] #budget-fill {
   background: var(--accent);
 }
 
-#cost.over #budget-fill {
+.budget-bar[data-color="one"] #budget-fill {
+  background: #ff9f43;
+}
+
+.budget-bar[data-color="over"] #budget-fill {
   background: var(--bad);
+}
+
+.bar-mark {
+  position: absolute;
+  bottom: 0;
+  width: 2px;
+  height: 18px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--text);
+}
+
+.bar-mark.three { left: calc(var(--three) * 100%); }
+.bar-mark.two { left: calc(var(--two) * 100%); }
+
+/* ★★★ ends at its mark, ★★ starts at its own: they never cover each other */
+.bar-stars {
+  position: absolute;
+  top: 0;
+  font-size: 13px;
+  line-height: 1;
+  letter-spacing: 1px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.bar-stars.three { right: calc((1 - var(--three)) * 100% + 3px); }
+.bar-stars.two { left: calc(var(--two) * 100% + 3px); }
+
+.budget-bar[data-color="three"] .bar-stars,
+.budget-bar[data-color="two"] .bar-stars.two {
+  color: var(--accent);
 }
 
 #cost.over .value {
@@ -475,7 +543,8 @@ input:checked + .btn.toggle {
 
 .card .name {
   grid-area: name;
-  font-weight: 600;
+  font-size: 16px;
+  font-weight: 700;
 }
 
 .card .price {
@@ -483,12 +552,12 @@ input:checked + .btn.toggle {
   font-variant-numeric: tabular-nums;
   color: var(--accent);
   font-weight: 600;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .card .note {
   grid-area: note;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--muted);
 }
 
@@ -710,7 +779,7 @@ kbd {
   margin-top: 8px;
   padding-top: 7px;
   border-top: 1px solid var(--glass-border);
-  font-size: 12px;
+  font-size: 14px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -719,6 +788,21 @@ kbd {
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+
+/* the star prices side by side, cheapest first: ★★★ ≤ $6,000  ★★ ≤ $8,000 */
+.goal-prices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+
+.goal-prices .goal {
+  gap: 6px;
+}
+
+.goal-stars {
+  letter-spacing: 1px;
 }
 
 .goal.met {
@@ -749,7 +833,7 @@ kbd {
   z-index: 30;
   top: var(--toolbar-height, 56px);
   left: 0;
-  right: 232px;
+  right: var(--panel-width);
   bottom: 0;
   display: flex;
   /* safe: a card taller than the room starts at the top, so none of it is out of reach */
@@ -771,6 +855,8 @@ kbd {
      without the phone's address bar) */
   max-height: 100%;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
   padding: 24px 24px 18px;
   border-radius: 14px;
   text-align: center;
@@ -897,23 +983,109 @@ kbd {
   display: none;
 }
 
+/* a level that keeps failing: "Stuck? A hint can help." in bigger words, over the hint's button */
+#result-hint.stuck {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* one big button for what comes next; the others small, under it */
 .result-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.result-main .btn {
+  width: 100%;
+  height: auto;
+  min-height: 54px;
+  padding: 6px 18px;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 700;
+  /* (a long label on a small phone, or with large text, wraps rather than running off) */
+  white-space: normal;
+}
+
+.result-main .btn .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.result-others {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  margin-top: 14px;
 }
 
-.result-actions .btn {
-  height: 40px;
-  padding: 0 16px;
-  font-size: 14px;
+.result-others:not(:has(.btn:not([hidden]))) {
+  display: none;
+}
+
+.result-others .btn {
+  height: auto;
+  min-height: 44px;
+  padding: 4px 14px;
+  font-size: 15px;
+  white-space: normal;
 }
 
 .result-actions .btn[hidden],
 .result-tools .btn[hidden] {
   display: none;
+}
+
+/* More: the extras, put away until asked for */
+.result-more {
+  margin: 8px auto 0;
+  min-height: 44px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+.result-card .result-more {
+  display: flex;
+}
+
+.result-card .result-more[hidden],
+.result-more-box[hidden] {
+  display: none;
+}
+
+.result-more .chevron {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.15s;
+}
+
+.result-more[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+
+/* a short screen (a phone on its side): the buttons straight after the words, not below the
+   fold */
+@media (max-height: 599px) {
+  .result-card {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .result-card > .result-stars,
+  .result-card > #result-name,
+  .result-card > #result-title,
+  .result-card > #result-text {
+    order: -2;
+  }
+
+  .result-card > .result-actions {
+    order: -1;
+    margin: 0 0 14px;
+  }
 }
 
 /* the extras, small, under the big buttons */
@@ -1204,10 +1376,10 @@ kbd {
 #status-message {
   position: fixed;
   z-index: 20;
-  left: calc((100% - 232px) / 2);
+  left: calc((100% - var(--panel-width)) / 2);
   bottom: 24px;
   transform: translateX(-50%);
-  max-width: min(560px, calc(100% - 280px));
+  max-width: min(560px, calc(100% - var(--panel-width) - 48px));
   padding: 9px 16px;
   border-radius: 999px;
   background: var(--glass);
@@ -1279,26 +1451,6 @@ kbd {
 
   .btn.toggle:not(.icon-only),
   #new-structure {
-    width: 34px;
-    padding: 0;
-    justify-content: center;
-  }
-}
-
-/* ---------- narrow screens ---------- */
-
-/* narrow screens: the toolbar's buttons become icons (buttons elsewhere keep their words) */
-@media (max-width: 900px) {
-  .brand span,
-  #control-panel .btn:not(.primary):not(.level-button):not(.speed) span {
-    display: none;
-  }
-
-  .level-button {
-    min-width: 0;
-  }
-
-  #control-panel .btn:not(.primary):not(.level-button):not(.speed) {
     width: 34px;
     padding: 0;
     justify-content: center;
@@ -1392,9 +1544,9 @@ kbd {
   position: fixed;
   z-index: 25;
   top: calc(var(--toolbar-height, 56px) + 14px);
-  left: calc((100% - 232px) / 2);
+  left: calc((100% - var(--panel-width)) / 2);
   transform: translateX(-50%);
-  width: min(460px, calc(100% - 264px));
+  width: min(460px, calc(100% - var(--panel-width) - 32px));
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1512,9 +1664,30 @@ kbd {
   display: none;
 }
 
+/* a picture and a line for each gesture */
+.touch-help li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.touch-help .icon {
+  width: 28px;
+  height: 28px;
+  color: var(--accent);
+}
+
 @media (pointer: coarse) {
   .touch-help {
-    display: grid;
+    display: block;
+    list-style: none;
   }
 
   /* fingers need room: buttons at least 44 px, materials easy to tap */
@@ -1536,46 +1709,330 @@ kbd {
   }
 }
 
-/* ---------- phones: a compact toolbar ---------- */
+/* ---------- the one-row toolbar (below 1100 px: phones, tablets, small windows) ---------- */
 
-@media (max-width: 640px), (max-height: 500px) {
-  .brand,
-  .group.status {
+/* the status says nothing while building with nothing picked (a clock at 0 and "Building"
+   only crowd a child's screen); in the desktop's toolbar its room is kept, so nothing moves */
+body.status-idle .group.status > * {
+  visibility: hidden;
+}
+
+/* the words of Undo and Redo, and the level's number or picture: for the one-row toolbar */
+#control-panel .word,
+.level-button .level-number,
+.level-button .level-picture,
+.toolbar-more {
+  display: none;
+}
+
+.toolbar-menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  right: calc(6px + env(safe-area-inset-right, 0px));
+  display: flex;
+  flex-direction: column;
+  min-width: 210px;
+  max-height: calc(100dvh - var(--toolbar-height, 56px) - 16px);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(18, 26, 36, 0.97);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  animation: rise 0.15s ease-out;
+}
+
+.toolbar-menu[hidden],
+.toolbar-menu .menu-item[hidden] {
+  display: none;
+}
+
+.toolbar-menu hr {
+  margin: 4px 6px;
+  border: 0;
+  border-top: 1px solid var(--glass-border);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover:not(:disabled),
+.menu-item:focus-visible {
+  background: var(--raised-hover);
+  outline: none;
+}
+
+.menu-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.menu-item .icon {
+  color: var(--muted);
+}
+
+/* a check item is ticked when on (and aria-checked says so to a screen reader) */
+.menu-item[role="menuitemcheckbox"]::after {
+  content: "";
+  min-width: 18px;
+  margin-left: auto;
+  padding-left: 12px;
+  text-align: right;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.menu-item[aria-checked="true"]::after {
+  content: "\2713";
+}
+
+.menu-item[aria-checked="true"] .icon {
+  color: var(--accent);
+}
+
+@media (pointer: coarse) {
+  .menu-item {
+    min-height: 48px;
+  }
+}
+
+@media (max-width: 1099px) {
+  #control-panel {
+    flex-wrap: nowrap;
+    gap: 4px;
+    padding: 4px calc(6px + env(safe-area-inset-right, 0px)) 4px calc(6px + env(safe-area-inset-left, 0px));
+  }
+
+  .brand {
+    display: none;
+  }
+
+  /* the groups' buttons in one row of their own */
+  #control-panel .group:not(.status) {
+    display: contents;
+  }
+
+  /* the menu at the toolbar's right edge */
+  .toolbar-more {
+    display: inline-flex;
+    margin-left: auto;
+  }
+
+  .toolbar-more[aria-expanded="true"] {
+    background: var(--raised-hover);
+  }
+
+  /* in the menu instead */
+  #toggle-snap,
+  #toggle-snap + .btn,
+  #toggle-stress,
+  #toggle-stress + .btn,
+  #toggle-sound,
+  #toggle-sound + .btn,
+  #new-structure,
+  #export-structure,
+  #import-structure,
+  #share-structure,
+  #settings-button {
+    display: none;
+  }
+
+  /* building: Undo and Redo (and the curve, and the mirror); testing: Reset and the speed */
+  body:not(.testing) #reset-simulation,
+  body:not(.testing) #speed,
+  body:not(.testing) #toggle-follow + .btn,
+  body.testing #undo,
+  body.testing #redo,
+  body.testing #toggle-mirror + .btn,
+  body.testing #curve {
+    display: none;
+  }
+
+  #control-panel .btn {
+    flex: none;
+  }
+
+  .level-button {
+    min-width: 0;
+    padding: 0 8px;
+  }
+
+  /* (the level's name gives way, "...", to the buttons) */
+  #control-panel .level-button {
+    flex: 0 1 auto;
+  }
+
+  .level-button .chevron {
+    margin-left: 0;
+  }
+
+  #level-button-name {
+    max-width: 220px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #control-panel .btn.toggle span,
+  #reset-simulation span,
+  #control-panel .word {
+    display: inline;
+  }
+
+  #undo,
+  #redo,
+  #control-panel .btn.toggle:not(.icon-only) {
+    width: auto;
+    padding: 0 10px;
+  }
+
+  /* the status over the canvas, under the toolbar */
+  #control-panel .group.status {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: calc(6px + env(safe-area-inset-left, 0px));
+    flex: none;
+    container: none;
+    gap: 6px;
+    padding: 3px 8px 3px 4px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius);
+    background: var(--glass);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    pointer-events: none;
+  }
+
+  body.status-idle #control-panel .group.status {
+    display: none;
+  }
+
+  #mode-label {
+    max-width: 260px;
+  }
+
+  /* the tutorial's card and the replay's note: under the status's place, so they don't jump
+     down when it shows */
+  #tutorial,
+  #replay-note {
+    top: calc(var(--toolbar-height, 56px) + 52px);
+  }
+}
+
+/* a phone (or a small window): the buttons are pictures, and the level its number; Test
+   takes the room, up to a point, with its word when the whole of it fits */
+@media (max-width: 759px) {
+  .level-button {
+    gap: 4px;
+  }
+
+  #level-button-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .level-button .level-number {
+    display: inline;
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  .level-button.pictured .level-number {
+    display: none;
+  }
+
+  .level-button.pictured .level-picture {
+    display: inline;
+  }
+
+  #control-panel #test-label {
+    flex: 0 1 220px;
+    min-width: 56px;
+    overflow: hidden;
+  }
+
+  /* (a cut-off "Провер..." reads worse than none: the big triangle alone, still named) */
+  #test-label.no-word > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  #test-label.no-word .icon {
+    width: 24px;
+    height: 24px;
+  }
+
+  #redo,
+  #toggle-mirror + .btn,
+  #toggle-follow + .btn,
+  #reset-simulation span,
+  #control-panel #curve span,
+  #control-panel .word {
+    display: none;
+  }
+
+  #undo,
+  #reset-simulation,
+  #control-panel #curve {
+    width: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  #mode-label {
+    max-width: 150px;
+  }
+}
+
+@media (min-width: 760px) {
+  .toolbar-menu .when-narrow {
+    display: none;
+  }
+}
+
+@media (min-width: 1100px) {
+  .toolbar-menu {
     display: none;
   }
 }
 
 /* phones: JSON files are a desktop thing; Share covers passing a bridge on */
 @media (max-width: 640px) {
-  #export-structure,
-  #import-structure {
+  .toolbar-menu .not-phone {
     display: none;
-  }
-}
-
-@media (max-width: 640px), (max-height: 500px) {
-
-  #control-panel {
-    gap: 6px 8px;
-    padding: 6px 8px;
-  }
-
-  .group {
-    gap: 3px;
-    padding-left: 8px;
-  }
-
-  .level-button + .group {
-    padding-left: 0;
-    border-left: 0;
   }
 }
 
 /* short screens (phones held sideways): just the budget and the materials */
 
-@media (max-height: 500px) and (min-width: 641px) {
+@media (max-height: 500px) and (orientation: landscape) {
+  :root {
+    --panel-width: min(220px, 42vw);
+  }
+
   #material-panel {
-    width: 196px;
     gap: 8px;
     padding: calc(var(--toolbar-height, 56px) + 8px) 8px 8px;
   }
@@ -1593,8 +2050,8 @@ kbd {
   }
 
   #level-description {
-    font-size: 12.5px;
-    line-height: 1.4;
+    font-size: 14px;
+    line-height: 1.35;
     cursor: pointer;
   }
 
@@ -1619,14 +2076,15 @@ kbd {
   }
 }
 
-/* ---------- phones: the panel becomes a sheet along the bottom ---------- */
+/* ---------- an upright screen: the panel goes under the bridge ---------- */
 
-@media (max-width: 640px) {
+/* (beside it, a tablet held upright would give the bridge a thin strip) */
+@media (orientation: portrait) {
   #material-panel {
     top: auto;
     left: 0;
     width: auto;
-    max-height: 42vh;
+    max-height: clamp(160px, 40vh, 420px);
     overflow-x: hidden;
     flex-direction: column;
     gap: 8px;
@@ -1641,14 +2099,33 @@ kbd {
     display: none;
   }
 
+  /* the materials first, in rows a child can see without scrolling, then the money, then the
+     level's words (the tutorial's "pick Road" doesn't point at something out of sight) */
+  #material-panel > .materials-section {
+    order: -3;
+  }
+
+  #material-panel > #cost {
+    order: -2;
+  }
+
+  #material-panel > .level-card {
+    order: -1;
+  }
+
+  /* while testing the materials can't be picked: the money and goals come first */
+  body.testing #material-panel > .materials-section {
+    display: none;
+  }
+
   /* what the level asks, in two lines (a tap shows it all), with its read-aloud button */
   #material-panel .level-card .facts {
     display: none;
   }
 
   #level-description {
-    font-size: 12.5px;
-    line-height: 1.4;
+    font-size: 15px;
+    line-height: 1.35;
     cursor: pointer;
   }
 
@@ -1745,7 +2222,8 @@ kbd {
   #tutorial {
     left: 50%;
     width: calc(100% - 20px);
-    top: calc(var(--toolbar-height, 56px) + 8px);
+    /* (under the status's place: see the one-row toolbar) */
+    top: calc(var(--toolbar-height, 56px) + 52px);
     flex-wrap: wrap;
     row-gap: 4px;
   }
@@ -1768,7 +2246,7 @@ kbd {
     left: 50%;
     max-width: calc(100% - 20px);
     bottom: auto;
-    top: calc(var(--toolbar-height, 56px) + 8px);
+    top: calc(var(--toolbar-height, 56px) + 52px);
   }
 }
 
@@ -2504,10 +2982,10 @@ kbd {
   background: #d24636;
 }
 
-@media (max-width: 640px) {
+@media (orientation: portrait) {
   #stress-key {
     bottom: auto;
-    top: calc(var(--toolbar-height, 56px) + 8px);
+    top: calc(var(--toolbar-height, 56px) + 52px);
     left: 8px;
   }
 }

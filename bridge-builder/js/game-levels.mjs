@@ -8,6 +8,7 @@ import { MAX_UNDO } from "./game-config.mjs";
 import { AUTOSAVE_KEY, LEVEL_KEY, TRIES_KEY, CHALLENGES_KEY, COMPLETED_KEY, BEST_KEY, storageGet, storageSet } from "./storage.mjs";
 import { findLevel, levels } from "./level.mjs";
 import { Scene } from "./scene.js";
+import { materials } from "./materials/index.mjs";
 import { LOOKS_KEY } from "./looks.mjs";
 import { DAILY_KEY, DAILY_PICK_KEY } from "./daily.mjs";
 import { FRIEND_KEY } from "./friend.mjs";
@@ -151,7 +152,9 @@ export class GameLevels extends GameCore {
    */
   importShared(data) {
     const level = findLevel(/** @type {any} */ (data)?.level) ?? this.level;
-    this.importStructure(withAnchorsOf(level, data));
+    // (a bridge for another level opens it, if the player may: not a locked one)
+    if (level !== this.level && !this.isUnlocked(level.id)) throw new LockedLevelError(level);
+    this.importStructure(sharedStructure(level, data));
   }
 
   /** Starts the current level over from its starting structure (undoable). */
@@ -181,6 +184,42 @@ export class GameLevels extends GameCore {
       return false;
     }
   }
+}
+
+/** The most joints and links a bridge brought in may have: far more than any level needs. */
+export const MAX_SHARED_JOINTS = 2000, MAX_SHARED_LINKS = 4000;
+/** How far from the middle (m) a joint of a bridge brought in may be. */
+export const MAX_SHARED_REACH = 1000;
+
+/** A bridge brought in for a level the player hasn't opened yet. */
+export class LockedLevelError extends Error {
+  /** @param {import("./level.mjs").Level} level */
+  constructor(level) {
+    super(`Level ${level.id} is locked`);
+    this.level = level;
+  }
+}
+
+/**
+ * A bridge a player brought in, made fit for `level`: only its anchors fixed
+ * ({@link withAnchorsOf}), and no members of a material the level doesn't offer (a link or
+ * file from another level, or a made-up one, can't sneak them in).
+ * @param {import("./level.mjs").Level} level
+ * @param {unknown} data
+ * @returns {unknown}
+ * @throws {Error} if it is far too big to be a real bridge (it would freeze the game)
+ */
+export function sharedStructure(level, data) {
+  const d = /** @type {any} */ (data);
+  if (!d || typeof d !== "object" || !Array.isArray(d.joints) || !Array.isArray(d.links)) return data;
+  if (d.joints.length > MAX_SHARED_JOINTS || d.links.length > MAX_SHARED_LINKS) throw new Error("Invalid structure: too big");
+  const far = (/** @type {any} */ j) => j && typeof j === "object" && (Math.abs(j.x) > MAX_SHARED_REACH || Math.abs(j.y) > MAX_SHARED_REACH);
+  if (d.joints.some(far)) throw new Error("Invalid structure: a joint is too far away");
+  const links = d.links.filter((/** @type {any} */ l) => {
+    const material = Object.hasOwn(materials, l?.material) ? materials[l.material] : undefined;
+    return !material || level.offers(material); // (an unknown one is left for Scene.load to reject)
+  });
+  return withAnchorsOf(level, { ...d, links });
 }
 
 /**

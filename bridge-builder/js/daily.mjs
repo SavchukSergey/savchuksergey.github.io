@@ -80,7 +80,8 @@ export function dailyFor(date, open) {
 export function dailyToday(date, open) {
   try {
     const kept = JSON.parse(storageGet(DAILY_PICK_KEY) ?? "null");
-    if (kept?.date === date && open.some(l => l.id === kept.level) && kept.kind in CHALLENGE_KINDS) return kept;
+    // (own kinds only: `in` would also take "toString" from a spoilt save)
+    if (kept?.date === date && open.some(l => l.id === kept.level) && Object.hasOwn(CHALLENGE_KINDS, kept.kind) && Number.isFinite(kept.param)) return kept;
   } catch { /* not kept, or spoilt: pick again */ }
   const daily = dailyFor(date, open);
   if (daily) storageSet(DAILY_PICK_KEY, JSON.stringify(daily));
