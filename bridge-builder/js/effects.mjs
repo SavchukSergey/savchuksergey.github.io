@@ -150,6 +150,16 @@ export class Effects {
   }
 
   /**
+   * The flying roadster's thruster firing: a puff of smoke and sparks behind it.
+   * @param {number} x
+   * @param {number} y
+   */
+  boost(x, y) {
+    this.__burst(x, y, 14, "dust", { speed: 3, life: 0.9, size: 0.6, up: 0.3, color: "rgba(225, 230, 240, 0.75)" });
+    this.__burst(x, y, 8, "dust", { speed: 4, life: 0.4, size: 0.25, up: 0.2, color: "#ffb347" });
+  }
+
+  /**
    * A truck came down on solid ground.
    * @param {number} x
    * @param {number} y

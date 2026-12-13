@@ -266,7 +266,8 @@ export class GameCore {
     const states = this.vehicles.map(v => v.state);
     if (!states.length) return "building";
     if (states.includes("fell") || this.boat?.state === "hit") return "fell";
-    if (states.includes("falling")) return "falling";
+    // (a flying roadster in the air from its leap is still driving)
+    if (this.vehicles.some(v => v.state === "falling" && !v.leaping)) return "falling";
     if (states.every(s => s === "crossed")) return "crossed";
     if (states.every(s => s === "waiting")) return "waiting";
     return "driving";
@@ -792,7 +793,8 @@ export class GameCore {
         this.effects.splash(v.x, 1);
       }
       const landed = was.state === "falling" && v.state !== "falling" && v.lostReason !== "fell";
-      if (landed && !(overWater && v.y < /** @type {number} */ (water))) this.effects.thud(v.x, v.y, v.lostReason ? 1.4 : 0.8);
+      if (landed && !(overWater && v.y <= /** @type {number} */ (water))) this.effects.thud(v.x, v.y, v.lostReason ? 1.4 : 0.8);
+      if (was.state !== "falling" && v.leaping) this.effects.boost(v.x - v.length / 2, v.y + 0.5);
       if (was.state !== "crossed" && v.state === "crossed") this.effects.events.push({ type: "crossed" });
     });
   }

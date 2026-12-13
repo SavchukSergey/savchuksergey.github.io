@@ -8,7 +8,7 @@
 
 /**
  * @typedef {"car" | "bus" | "truck" | "hauler" | "locomotive" | "wagon" | "fire" | "icecream" | "schoolbus"
- *   | "balloon" | "elephant" | "buggy" | "dinosaur" | "duck" | "duckling" | "giraffe" | "zebra" | "hippo"} VehicleTypeId
+ *   | "balloon" | "elephant" | "buggy" | "dinosaur" | "duck" | "duckling" | "giraffe" | "zebra" | "hippo" | "roadster"} VehicleTypeId
  */
 
 /**
@@ -24,6 +24,7 @@
  * @property {number} spin - wheel rotation (rad)
  * @property {boolean} lights - headlights on (at night): the lamps glow brighter
  * @property {number} [balloons] - balloons still tied on (a balloon truck)
+ * @property {boolean} [thrust] - its thruster is firing (the flying roadster, leaping)
  */
 
 /**
@@ -45,6 +46,9 @@
  * @property {number} [balloons] - balloons it starts with (fun mode), each carrying
  *   {@link liftPerBalloon} of its weight
  * @property {number} [liftPerBalloon] - share of the weight one balloon carries
+ * @property {number} [leap] - fun mode: on a level with a leap point it fires a thruster there
+ *   and leaps, at this speed upwards (m/s) (the flying roadster)
+ * @property {boolean} [swims] - floats if it falls in the river, rather than sinking (a duck)
  * @property {boolean} [animal] - an animal (fun mode): walks, so it has no engine and no
  *   headlights; its wheel radius sets the pace of its steps
  * @property {(g: CanvasRenderingContext2D, opts: DrawOpts) => void} draw
@@ -149,6 +153,45 @@ const car = {
     poly(g, [[-2.25, 0.28], [2.25, 0.28], [2.25, 0.42], [-2.25, 0.42]], "#2b2d30"); // bumpers
     poly(g, [[2.1, 0.62], [2.22, 0.62], [2.22, 0.74], [2.1, 0.74]], o.lost ? "#777" : o.lights ? "#fff6d0" : "#ffe08a");
     wheels(car, g, o);
+  },
+};
+
+/**
+ * A flying roadster (fun mode): a low, sleek two-seater with a thruster behind, which
+ * leaps it along the bridge. @type {VehicleType}
+ */
+const roadster = {
+  id: "roadster",
+  label: "flying roadster",
+  plural: "flying roadsters",
+  mass: 1300,
+  length: 4.1,
+  height: 1.15,
+  speed: 7,
+  power: 200e3,
+  driven: 0.6,
+  wheelRadius: 0.33,
+  track: "road",
+  axles: [{ dx: 1.3, share: 0.45 }, { dx: -1.3, share: 0.55 }],
+  lamp: [2.0, 0.55],
+  leap: 6,
+  draw(g, o) {
+    const paint = o.lost ? LOST_PAINT : "#d7263d";
+    const glass = o.lost ? LOST_GLASS : GLASS;
+    if (o.thrust) {
+      // the thruster's flame, out of the back
+      poly(g, [[-2.05, 0.4], [-3.4, 0.55], [-2.05, 0.75]], "#ffb347");
+      poly(g, [[-2.05, 0.48], [-2.8, 0.57], [-2.05, 0.66]], "#fff3b0");
+    }
+    // body: long and low, the bonnet sloping down to a pointed nose
+    poly(g, [[-2.05, 0.3], [2.05, 0.3], [2.05, 0.5], [1.2, 0.72], [-1.9, 0.8], [-2.05, 0.7]], paint);
+    poly(g, [[-1.3, 0.78], [0.9, 0.74], [0.1, 1.12], [-0.9, 1.15]], paint); // cabin
+    poly(g, [[0.75, 0.76], [0.05, 1.06], [-0.35, 1.08], [-0.35, 0.77]], glass);
+    poly(g, [[-0.5, 0.77], [-0.5, 1.08], [-0.85, 1.1], [-1.15, 0.79]], glass);
+    poly(g, [[-2.1, 0.28], [2.1, 0.28], [2.1, 0.38], [-2.1, 0.38]], "#2b2d30"); // sills
+    poly(g, [[-2.2, 0.42], [-2.05, 0.42], [-2.05, 0.72], [-2.2, 0.72]], o.lost ? "#777" : "#4a4f55"); // thruster
+    poly(g, [[1.85, 0.44], [2.05, 0.44], [2.05, 0.5], [1.85, 0.52]], o.lost ? "#777" : o.lights ? "#fff6d0" : "#ffe08a");
+    wheels(roadster, g, o);
   },
 };
 
@@ -823,6 +866,7 @@ const duck = {
   axles: [{ dx: 0.3, share: 0.5 }, { dx: -0.3, share: 0.5 }],
   lamp: [1, 1.3],
   animal: true,
+  swims: true,
   draw(g, o) {
     drawDuck(g, o, o.lost ? LOST_PAINT : DUCK_BODIES[o.paint % 2], o.lost ? "#4d4d4d" : DUCK_WINGS[o.paint % 2]);
   },
@@ -844,6 +888,7 @@ const duckling = {
   axles: [{ dx: 0.15, share: 0.5 }, { dx: -0.15, share: 0.5 }],
   lamp: [0.5, 0.65],
   animal: true,
+  swims: true,
   draw(g, o) {
     g.save();
     g.scale(0.5, 0.5);
@@ -1011,5 +1056,5 @@ const hippo = {
 /** @type {Record<VehicleTypeId, VehicleType>} */
 export const VEHICLE_TYPES = {
   car, bus, truck, hauler, locomotive, wagon, fire, icecream, schoolbus, balloon, elephant, buggy,
-  dinosaur, duck, duckling, giraffe, zebra, hippo,
+  dinosaur, duck, duckling, giraffe, zebra, hippo, roadster,
 };

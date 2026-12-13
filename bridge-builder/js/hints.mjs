@@ -62,6 +62,7 @@ export const LEVEL_HINTS = {
   'moon-bridge': 'On the Moon, one long piece of Road from one side to the other is enough.',
   'dino-crossing': 'A plain road bends too much under the dinosaurs. Lay the road in 10 m pieces and build triangles 6 m tall on top, out of light steel, with cables for the slanted pieces.',
   'duck-family': 'Lay the Jelly road in two pieces, and build spaghetti triangles 3 m tall on top of it. Spaghetti is almost free!',
+  'flying-roadster': 'Jelly road alone bends and breaks. Build wooden triangles 3 m tall on top of it: the middle has to catch the roadster when it lands.',
   'pirate-ship': 'Like the Drawbridge: a light steel post 14 m tall on the middle dot, a thin cable from its top to the dot behind, one road piece to the far edge (not joined to it), and a Winch from the top of the post to the end of the road.',
   'zoo-quake': 'The snakes alone break when the ground shakes. Lay them in 10 m pieces and build wooden triangles 4 m tall on top.',
   'candy-river': 'Lay the Jelly road in 10 m pieces. Build triangles 4 m tall on top out of candy canes, with licorice for the upright pieces.',

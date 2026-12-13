@@ -35,6 +35,7 @@ import { renderAbutment, renderFlag, renderGround, renderTrees, renderValley, re
  * @property {import("./themes.mjs").ThemeId} [theme] - scenery look; summer by default
  * @property {import("./wind.mjs").WindId} [wind] - wind on the bridge in a test; calm by default
  * @property {import("./quake.mjs").QuakeId} [quake] - an earthquake in a test; none by default
+ * @property {number} [leapAt] - fun mode: where a flying roadster fires its thruster and leaps
  * @property {[number, number]} [popOver] - fun mode: a balloon truck's balloons pop by
  *   themselves, evenly, as it drives from the first x to the second
  * @property {() => import("./scene.js").SavedStructure} [example] - starting structure
@@ -80,6 +81,7 @@ export class Level {
     this.view = opts.view;
     this.example = opts.example;
     this.water = opts.water;
+    this.leapAt = opts.leapAt;
     this.theme = THEMES[opts.theme ?? "summer"];
     this.sandbox = opts.sandbox;
     this.fun = opts.fun ?? false;
@@ -755,6 +757,29 @@ export const duckFamilyLevel = new Level({
   fun: true,
 });
 
+/**
+ * Fun park: a flying roadster in the traffic leaps from the near end of the bridge and comes
+ * down hard in the middle, so the middle has to take a bump three times its weight.
+ */
+export const flyingRoadsterLevel = new Level({
+  id: "flying-roadster",
+  name: "Flying roadster",
+  description: "A brand-new flying roadster drives over between two cars. On the bridge it fires its thruster, leaps, and comes down with a bump in the middle. Jelly road alone won't take it: make the middle strong!",
+  terrain: cliffs(-20, 20),
+  anchors: [{ x: -30, y: 10 }, { x: -20, y: 10 }, { x: 20, y: 10 }, { x: 30, y: 10 }],
+  startX: -26,
+  finishX: 28,
+  convoy: ["car", "roadster", "car"],
+  leapAt: -14,
+  materials: ["jelly", "wood", "steel-light", "cable"],
+  budget: 9000, // a jelly road on a 3 m wooden truss: ~$5,300
+  stars: { two: 6500, three: 5400 },
+  view: { x0: -40, x1: 40, y: 14 },
+  water: 4,
+  theme: "summer",
+  fun: true,
+});
+
 /** Fun park: a pirate ship sails through first, so the road has to lift for its masts. */
 export const pirateShipLevel = new Level({
   id: "pirate-ship",
@@ -818,6 +843,7 @@ export const candyRiverLevel = new Level({
 export const funLevels = [
   balloonPartyLevel, elephantParadeLevel, rainbowBridgeLevel, moonBridgeLevel,
   dinoCrossingLevel, duckFamilyLevel, pirateShipLevel, zooQuakeLevel, candyRiverLevel,
+  flyingRoadsterLevel,
 ];
 
 /**

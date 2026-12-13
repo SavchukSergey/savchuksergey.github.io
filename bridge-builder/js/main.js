@@ -116,7 +116,11 @@ function modeText(game) {
         ? { text: say('mode.overBudget'), kind: 'failure' }
         : { text: say('mode.crossed'), kind: 'success' };
     case 'fell':
-      return { text: game.boat?.state === 'hit' ? t('mode.boatHit') : say('mode.fell'), kind: 'failure' };
+      return {
+        text: game.boat?.state === 'hit' ? t('mode.boatHit')
+          : game.vehicles.some(v => v.lostReason === 'swam') ? t('mode.swam') : say('mode.fell'),
+        kind: 'failure',
+      };
   }
 }
 
@@ -825,7 +829,7 @@ document.addEventListener('DOMContentLoaded', function () {
       dlg.text.textContent = say('result.overBudgetText', { over: formatMoney(over) });
     } else {
       dlg.title.textContent = t('result.failed');
-      const how = { fell: 'result.fell', crashed: 'result.crashed', 'hard landing': 'result.hardLanding', steep: 'result.steep', boat: 'result.boat' };
+      const how = { fell: 'result.fell', crashed: 'result.crashed', 'hard landing': 'result.hardLanding', steep: 'result.steep', swam: 'result.swam', boat: 'result.boat' };
       const broke = result.broken ? t('result.broke', { n: result.broken }) : '';
       dlg.text.textContent = say(how[result.reason ?? 'fell'] ?? how.fell) + broke;
     }

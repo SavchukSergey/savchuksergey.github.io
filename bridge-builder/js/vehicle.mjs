@@ -30,6 +30,14 @@ const EARTH_GRAVITY = 9.81;
 export const MAX_CLIMB = { road: 0.573576436351046, rail: 0.3420201433256687 }; // sin 35°, sin 20°
 /** Seconds a vehicle waits at the foot of a road too steep to climb before the test is lost. */
 export const STALL_LIMIT = 3;
+/** How fast (m/s) a duck that fell in paddles on towards the far bank. */
+const PADDLE_SPEED = 0.8;
+/**
+ * Coming down from a leap, a vehicle presses on the road this many times its weight for
+ * {@link LANDING_TIME} seconds, as its springs take the bump.
+ */
+export const LANDING_LOAD = 3;
+export const LANDING_TIME = 0.2;
 
 /**
  * @typedef {"waiting" | "driving" | "falling" | "crossed" | "fell"} VehicleState
@@ -78,12 +86,17 @@ export class Vehicle {
   fallStartY = 0;
   /**
    * Why the truck was lost: fell into the gap, drove into a cliff face, landed too hard, or
-   * stood stuck at the foot of a road too steep to climb.
-   * @type {"fell" | "crashed" | "hard landing" | "steep" | undefined}
+   * stood stuck at the foot of a road too steep to climb; or, a duck, fell in and swam.
+   * @type {"fell" | "crashed" | "hard landing" | "steep" | "swam" | undefined}
    */
   lostReason = undefined;
   /** Seconds it has stood at the foot of a road too steep to climb. */
   stalled = 0;
+  /** The flying roadster: whether it has leapt yet, and whether it is in the air from it. */
+  leapt = false;
+  leaping = false;
+  /** Seconds left of the bump of coming down from a leap ({@link LANDING_LOAD}). */
+  bump = 0;
   /** @type {RoadContact | undefined} */
   contact = undefined;
 
@@ -145,6 +158,20 @@ export class Vehicle {
     return n > 0 && this.balloons > n - balloonsPoppedBy(over, n, this.x) && this.popBalloon();
   }
 
+  /** Whether x is over the river (not over a bank or a rock above the water). @param {number} x */
+  __overWater(x) {
+    const water = this.level.water;
+    if (water === undefined) return false;
+    const ground = this.level.groundAt(x);
+    return ground === undefined || ground < water;
+  }
+
+  /** A duck in the river paddles on, until its beak reaches the far bank. @param {number} dt */
+  __paddle(dt) {
+    const next = this.x + PADDLE_SPEED * dt;
+    if (this.__overWater(next + this.length / 2)) this.x = next;
+  }
+
   get finished() {
     return this.state === "crossed" || this.state === "fell";
   }
@@ -162,7 +189,8 @@ export class Vehicle {
   loads(evalCtx, scene) {
     if (this.state === "falling" || this.finished) return [];
     const { sin, cos } = this.grade();
-    const press = -this.mass * evalCtx.gravity.y * cos * this.weightShare; // N, square to the road
+    // (N, square to the road; more for a moment as it comes down from a leap)
+    const press = -this.mass * evalCtx.gravity.y * cos * this.weightShare * (this.bump > 0 ? LANDING_LOAD : 1);
     // into the deck, and back along it: -press × normal - traction × tangent
     const fx = press * sin - this.traction * cos, fy = -press * cos - this.traction * sin;
     const rise = cos > 1e-6 ? sin / cos : 0; // per metre ahead
@@ -213,6 +241,10 @@ export class Vehicle {
       this.y = this.level.groundAt(this.x) ?? this.y;
       return;
     }
+    if (this.lostReason === "swam") {
+      this.__paddle(dt);
+      return;
+    }
     if (this.finished) return;
     if (this.state === "waiting") {
       // (on a drawbridge, once the boat is through and the road is back down)
@@ -221,6 +253,7 @@ export class Vehicle {
       this.state = "driving";
     }
 
+    if (this.bump > 0) this.bump -= dt;
     // along the road: the slope takes its share of the speed
     const step = this.speed * this.grade().cos * dt;
     this.x += step;
@@ -241,7 +274,16 @@ export class Vehicle {
         } else {
           this.state = "driving";
           this.contact = landing.road;
+          if (this.leaping) {
+            this.leaping = false;
+            this.bump = LANDING_TIME;
+          }
         }
+      } else if (this.type.swims && this.__overWater(this.x) && nextY <= /** @type {number} */ (this.level.water)) {
+        // a duck doesn't sink: it settles on the river (but it hasn't crossed the bridge)
+        this.y = /** @type {number} */ (this.level.water);
+        this.vy = 0;
+        this.__lose("swam");
       } else {
         this.y = nextY;
         this.contact = undefined;
@@ -271,6 +313,17 @@ export class Vehicle {
     } else {
       this.stalled = 0;
     }
+    const leapAt = this.level.leapAt;
+    if (this.type.leap && leapAt !== undefined && !this.leapt && this.x >= leapAt && support) {
+      // the thruster fires: up it goes, to come down further along the bridge
+      this.leapt = this.leaping = true;
+      this.state = "falling";
+      this.y = support.y;
+      this.fallStartY = this.y;
+      this.vy = this.type.leap;
+      this.contact = undefined;
+      return;
+    }
     if (!support || support.y < this.y - STEP_DOWN) {
       this.state = "falling";
       this.fallStartY = this.y;
@@ -298,7 +351,7 @@ export class Vehicle {
   }
 
   /**
-   * @param {"fell" | "crashed" | "hard landing" | "steep"} reason
+   * @param {"fell" | "crashed" | "hard landing" | "steep" | "swam"} reason
    */
   __lose(reason) {
     this.state = "fell";
@@ -332,7 +385,7 @@ export class Vehicle {
       return Math.abs(angle) > Math.PI / 2 ? angle + Math.PI : angle; // (a link drawn right to left)
     }
     if (this.state === "falling") return Math.max(-0.8, Math.min(0.3, this.vy * 0.04));
-    return this.state === "fell" ? this.__tilt : 0;
+    return this.state === "fell" && this.lostReason !== "swam" ? this.__tilt : 0;
   }
 
   /**
@@ -345,15 +398,18 @@ export class Vehicle {
     const g = ctx.ctx;
     const angle = this.__tilt = this.tilt;
 
+    const swimming = this.lostReason === "swam";
     g.save();
-    g.translate(this.x, this.y);
+    // (a swimming duck sits low in the water, which is drawn over it)
+    g.translate(this.x, swimming ? this.y - this.type.height * 0.3 : this.y);
     g.rotate(angle);
     this.type.draw(g, {
-      lost: this.state === "fell",
+      lost: this.state === "fell" && !swimming,
       paint: this.paint,
       spin: -this.x / this.type.wheelRadius,
       lights: opts.lights ?? false,
       balloons: this.balloons,
+      thrust: this.leaping && this.vy > 0,
     });
     g.restore();
   }
