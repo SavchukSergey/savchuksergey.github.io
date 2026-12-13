@@ -1,0 +1,8 @@
+# savchuksergey.github.io
+
+Public pages, published from a private repository:
+
+- [Bridge Builder](https://savchuksergey.github.io/bridge-builder/), the web game
+- [Bridge Builder privacy policy](https://savchuksergey.github.io/bridge-builder/privacy.html)
+
+`bridge-builder/` is replaced on every deploy; don't edit it here.
