@@ -9,3 +9,6 @@ Public pages, published from a private repository:
 - [Bubble Gobble privacy policy](https://savchuksergey.github.io/bubble-gobble/privacy.html)
 
 `bubble-gobble/` is replaced on every deploy; don't edit it here.
+- [Packwatch privacy policy](https://savchuksergey.github.io/packwatch/privacy.html)
+
+`packwatch/` is replaced on every deploy; don't edit it here.
