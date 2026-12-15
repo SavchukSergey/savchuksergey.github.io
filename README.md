@@ -6,3 +6,6 @@ Public pages, published from a private repository:
 - [Bridge Builder privacy policy](https://savchuksergey.github.io/bridge-builder/privacy.html)
 
 `bridge-builder/` is replaced on every deploy; don't edit it here.
+- [Bubble Gobble privacy policy](https://savchuksergey.github.io/bubble-gobble/privacy.html)
+
+`bubble-gobble/` is replaced on every deploy; don't edit it here.
