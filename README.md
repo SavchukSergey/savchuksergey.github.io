@@ -15,3 +15,6 @@ Public pages, published from a private repository:
 - [Zapper privacy policy](https://savchuksergey.github.io/zapper/privacy.html)
 
 `zapper/` is replaced on every deploy; don't edit it here.
+- [Breezy privacy policy](https://savchuksergey.github.io/breezy/privacy.html)
+
+`breezy/` is replaced on every deploy; don't edit it here.

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="theme-color" content="#0f2233">
+  <title>Breezy: privacy</title>
+  <link rel="icon" href="icon.png">
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; padding: 32px 16px; background: #0b1924; color: #e6eef3;
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    main { max-width: 680px; margin: 0 auto; }
+    header { display: flex; align-items: center; gap: 16px; margin-bottom: 8px; }
+    header img { width: 64px; height: 64px; border-radius: 14px; }
+    h1 { color: #8fd8fa; font-size: 28px; margin: 0; }
+    h2 { font-size: 18px; margin: 28px 0 6px; }
+    p, li { color: #c6d4dc; }
+    ul { padding-left: 22px; }
+    a { color: #8fd8fa; }
+    nav a { margin-right: 12px; }
+    .muted { color: #8c9daa; font-size: 14px; }
+    hr { border: 0; border-top: 1px solid #1f3a52; margin: 40px 0; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.png" alt="">
+    <h1>Breezy: privacy</h1>
+  </header>
+  <nav class="muted"><a href="#en">English</a><a href="#uk">Українська</a></nav>
+  <p class="muted">The Breezy app for Android, by The Bender. Last updated 17 December 2026.</p>
+
+  <section id="en" lang="en">
+    <p>Breezy is a remote control for air conditioners on your home Wi-Fi. It collects nothing
+      about you and sends nothing to the developer or to anyone else. There are no accounts, no
+      ads, no in-app purchases, no analytics, no crash reporting and no tracking, and the app
+      never connects to the internet.</p>
+
+    <h2>What the app talks to</h2>
+    <p>Breezy talks only to air conditioners on your local network, directly, over UDP port 7000:</p>
+    <ul>
+      <li>To find air conditioners, it sends a search message to every device on your Wi-Fi network
+        (a broadcast). Air conditioners that understand it answer with their network address, MAC
+        address, name, model and firmware version.</li>
+      <li>To control one, it pairs with it (the air conditioner gives the app a key), reads its
+        settings and room temperature, and sends the changes you make.</li>
+      <li>To set up a new air conditioner, it sends the name and password of the Wi-Fi network you
+        type to that air conditioner only, over the air conditioner's own temporary hotspot. The
+        app does not keep the password.</li>
+    </ul>
+    <p>Android's "internet" permission is what lets an app use the network at all, local network
+      included; Breezy uses it only for the traffic above.</p>
+
+    <h2>What stays on your phone</h2>
+    <ul>
+      <li><b>Your air conditioners:</b> the name you gave each one, its network address, MAC
+        address, model and firmware version as it reported them, which encryption it uses and
+        which controls you chose to hide.</li>
+      <li><b>Their keys:</b> the key each air conditioner handed out when paired, kept in Android's
+        encrypted storage. Anyone holding it on your network could control that air conditioner,
+        so it never leaves the phone.</li>
+      <li><b>App settings:</b> theme, temperature unit, vibration and language.</li>
+    </ul>
+    <p>The app turns off Android's app-data backup, so none of this is copied to a Google account
+      backup.</p>
+
+    <h2>How to delete it</h2>
+    <ul>
+      <li>One air conditioner: open it, tap the settings button and choose Remove from Breezy. Its
+        name, address and key are deleted.</li>
+      <li>Everything: Settings → Apps → Breezy → Storage → Clear data, or uninstall the app.</li>
+    </ul>
+
+    <h2>Permissions</h2>
+    <ul>
+      <li><b>Internet, network state, Wi-Fi state:</b> to talk to air conditioners on your
+        network and to know whether the phone is on Wi-Fi and which network address range to
+        search.</li>
+      <li><b>Wi-Fi multicast:</b> held only while searching, so the phone receives the answers.</li>
+    </ul>
+    <p>Breezy does not ask for location, and it does not read the name of your Wi-Fi network: you
+      type it in when setting up a new air conditioner. It does not use your contacts, camera,
+      microphone, photos or files. The Privacy policy link in the app opens this page in your
+      browser; the browser, not Breezy, loads it.</p>
+
+    <h2>Children</h2>
+    <p>Breezy is a household tool and is not aimed at children. Because nothing is collected,
+      nothing about any child is collected either.</p>
+
+    <h2>Changes</h2>
+    <p>If the app ever handles data differently, this page will change first, with a new date
+      at the top.</p>
+
+    <h2>Questions</h2>
+    <p>The Bender, <a href="mailto:savchuk.sergey@gmail.com">savchuk.sergey@gmail.com</a>.</p>
+  </section>
+
+  <hr>
+
+  <section id="uk" lang="uk">
+    <h2>Українською</h2>
+    <p>Breezy — пульт для кондиціонерів у вашій домашній мережі Wi-Fi. Він нічого про вас не
+      збирає і нічого не надсилає ні розробнику, ні комусь іншому. Немає облікових записів,
+      реклами, покупок у застосунку, аналітики, звітів про збої чи стеження, і застосунок ніколи
+      не підключається до інтернету.</p>
+
+    <h2>З чим зв'язується застосунок</h2>
+    <p>Breezy зв'язується лише з кондиціонерами у вашій локальній мережі, напряму, через UDP-порт 7000:</p>
+    <ul>
+      <li>Щоб знайти кондиціонери, він надсилає пошукове повідомлення всім пристроям у вашій мережі
+        Wi-Fi (широкомовно). Кондиціонери, які його розуміють, відповідають своєю мережевою адресою,
+        MAC-адресою, назвою, моделлю та версією прошивки.</li>
+      <li>Щоб керувати кондиціонером, застосунок підключається до нього (кондиціонер видає ключ),
+        читає його налаштування й температуру в кімнаті та надсилає зміни, які ви робите.</li>
+      <li>Щоб налаштувати новий кондиціонер, застосунок надсилає назву й пароль мережі Wi-Fi, які ви
+        вводите, лише цьому кондиціонеру через його власну тимчасову точку доступу. Пароль
+        застосунок не зберігає.</li>
+    </ul>
+    <p>Дозвіл Android «інтернет» — це те, що взагалі дозволяє застосунку користуватися мережею,
+      зокрема локальною; Breezy використовує його лише для описаного вище.</p>
+
+    <h2>Що зберігається на телефоні</h2>
+    <ul>
+      <li><b>Ваші кондиціонери:</b> назва, яку ви дали кожному, його мережева адреса, MAC-адреса,
+        модель і версія прошивки (як їх повідомив кондиціонер), тип шифрування та елементи
+        керування, які ви сховали.</li>
+      <li><b>Їхні ключі:</b> ключ, який кожен кондиціонер видав під час підключення, зберігається
+        в зашифрованому сховищі Android. Будь-хто з ним у вашій мережі міг би керувати цим
+        кондиціонером, тому він ніколи не залишає телефон.</li>
+      <li><b>Налаштування застосунку:</b> тема, одиниця температури, вібрація та мова.</li>
+    </ul>
+    <p>Застосунок вимикає резервне копіювання даних Android, тож нічого з цього не потрапляє в
+      резервну копію облікового запису Google.</p>
+
+    <h2>Як це видалити</h2>
+    <ul>
+      <li>Один кондиціонер: відкрийте його, натисніть кнопку налаштувань і виберіть «Видалити з
+        Breezy». Його назву, адресу й ключ буде видалено.</li>
+      <li>Усе: Налаштування → Додатки → Breezy → Пам'ять → Очистити дані, або видаліть застосунок.</li>
+    </ul>
+
+    <h2>Дозволи</h2>
+    <ul>
+      <li><b>Інтернет, стан мережі, стан Wi-Fi:</b> щоб зв'язуватися з кондиціонерами у вашій
+        мережі та знати, чи телефон підключений до Wi-Fi і в якому діапазоні адрес шукати.</li>
+      <li><b>Мультикаст Wi-Fi:</b> лише під час пошуку, щоб телефон отримав відповіді.</li>
+    </ul>
+    <p>Breezy не просить доступу до геолокації і не читає назву вашої мережі Wi-Fi: ви вводите її
+      самі під час налаштування нового кондиціонера. Він не використовує ваші контакти, камеру,
+      мікрофон, фото чи файли. Посилання на політику конфіденційності в застосунку відкриває цю
+      сторінку у вашому браузері; її завантажує браузер, а не Breezy.</p>
+
+    <h2>Діти</h2>
+    <p>Breezy — побутовий інструмент і не призначений для дітей. Оскільки нічого не збирається,
+      нічого не збирається і про дітей.</p>
+
+    <h2>Зміни та запитання</h2>
+    <p>Якщо застосунок колись почне обробляти дані інакше, спершу зміниться ця сторінка й дата
+      вгорі. Запитання: The Bender,
+      <a href="mailto:savchuk.sergey@gmail.com">savchuk.sergey@gmail.com</a>.</p>
+  </section>
+</main>
+</body>
+</html>
