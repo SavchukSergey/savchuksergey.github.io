@@ -31,6 +31,8 @@ export const VOLUME_KEY = "bridge-builder:volume";
 export const SHAKE_KEY = "bridge-builder:shake";
 /** 'off' once the player asks for every tool; simple controls are the default. */
 export const SIMPLE_KEY = "bridge-builder:simple";
+/** The controls help folded ('closed') or unfolded ('open') by the player, kept for next time. */
+export const HELP_KEY = "bridge-builder:help";
 /** The sandbox's autosaves, oldest first: every setting has its own, so they pile up. */
 const SANDBOX_SAVES_KEY = "bridge-builder:sandbox-saves";
 
@@ -65,6 +67,7 @@ export const STORAGE_KEYS = Object.freeze({
   [VOLUME_KEY]: "setting",
   [SHAKE_KEY]: "setting",
   [SIMPLE_KEY]: "setting",
+  [HELP_KEY]: "setting",
 });
 
 /** @param {string | null} key @returns {boolean} whether "Reset progress" forgets it */
@@ -147,6 +150,8 @@ export function storageSet(key, value) {
     write(SANDBOX_SAVES_KEY, JSON.stringify(sandboxSaves().filter(k => k === key)));
     if (write(key, value)) return;
   }
+  // (not saved after all: not in the list either, where it would hold one bridge's place)
+  if (key.startsWith(SANDBOX_AUTOSAVE)) write(SANDBOX_SAVES_KEY, JSON.stringify(sandboxSaves().filter(k => k !== key)));
   if (failed) return;
   failed = true;
   onFailure?.();

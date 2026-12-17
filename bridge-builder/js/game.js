@@ -45,11 +45,12 @@ export class Game extends GameInput {
 
   /**
    * Whether the picture changes by itself, frame to frame, with no input: a test or replay
-   * running, dust settling, the wind blowing, or marks pulsing. When it doesn't, the page
+   * running (with its dust settling), the wind blowing, or marks pulsing. When it doesn't, the page
    * needn't draw it again until something happens.
    */
   get animating() {
-    if (this.evalCtx.simulation || this.effects.active) return true;
+    // (effects only move while the test runs: paused, the dust hangs still)
+    if (this.evalCtx.simulation) return true;
     if (this.level.wind && this.level.wind !== "calm") return true;
     if (!this.isBuildMode || REDUCED_MOTION?.matches) return false;
     const { idleLink, failedLink } = this;

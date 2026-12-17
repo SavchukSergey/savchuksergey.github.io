@@ -6,7 +6,7 @@ import { focusReleaser } from './focus.mjs';
 import { FRAME_BUDGET_MS } from './game-config.mjs';
 import { findLevel, funLevels, levels } from './level.mjs';
 import { materials } from './materials/index.mjs';
-import { onStorageFailure } from './storage.mjs';
+import { onStorageFailure, storageGet, storageSet } from './storage.mjs';
 import { bridgeInHash, bridgeUrl, decodeBridge } from './share.mjs';
 import { Sound } from './audio.mjs';
 import { renderLevelPreview } from './level-preview.mjs';
@@ -30,7 +30,7 @@ import { addScore, lastPlayer, players, scoresFor, undoScore } from './scoreboar
 import { drawPostcard, postcardFileName } from './postcard.mjs';
 import { QUAKE_ACCEL, quakeEnvelope } from './quake.mjs';
 import { LANGUAGES, detectLanguage, formatMoney, formatNumber, isLanguage, language, saveLanguage, setLanguage, t, translatePage } from './i18n.mjs';
-import { SOUND_KEY, TUTORIAL_KEY, SANDBOX_KEY, SPEED_KEY, FOLLOW_KEY, VOLUME_KEY, SHAKE_KEY, SIMPLE_KEY } from './storage.mjs';
+import { SOUND_KEY, TUTORIAL_KEY, SANDBOX_KEY, SPEED_KEY, FOLLOW_KEY, VOLUME_KEY, SHAKE_KEY, SIMPLE_KEY, HELP_KEY } from './storage.mjs';
 
 // before anything is shown: the page and everything it builds are in this language
 setLanguage(detectLanguage());
@@ -373,9 +373,17 @@ document.addEventListener('DOMContentLoaded', function () {
       ? { top, right: 0, bottom: sidePanel.offsetHeight }
       : { top, right: sidePanel.offsetWidth, bottom: 0 };
   };
-  // on short windows start with the controls help folded, so the materials stay in view
+  // the controls help as the player last left it; at first folded on short windows, so the
+  // materials stay in view
   const help = byId('help', HTMLDetailsElement);
-  help.open = window.innerHeight >= 860;
+  const helpSaved = storageGet(HELP_KEY);
+  help.open = helpSaved ? helpSaved === 'open' : window.innerHeight >= 860;
+  let helpShown = help.open;
+  help.addEventListener('toggle', () => {
+    if (help.open === helpShown) return; // (the one setting it up above)
+    helpShown = help.open;
+    storageSet(HELP_KEY, help.open ? 'open' : 'closed');
+  });
 
   // remember the view each fit leaves, to tell later whether the player has moved it since
   /** @type {{ zoom: number, x: number, y: number } | undefined} */
@@ -408,7 +416,8 @@ document.addEventListener('DOMContentLoaded', function () {
     if (toolbar.offsetHeight === toolbarHeight) return;
     toolbarHeight = toolbar.offsetHeight;
     updateInsets();
-    game.fitView();
+    // (not during a test: the player's view, and the camera following the traffic, stay)
+    if (game.isBuildMode) game.fitView();
   }).observe(toolbar);
 
   // ---- the one-row toolbar (below 1100 px): its menu, and Test's word when the whole of it fits
@@ -1896,6 +1905,9 @@ document.addEventListener('DOMContentLoaded', function () {
       txtMode.title = mode.text; // all of it, if it's cut short
     }
     if (txtMode.className !== mode.kind) txtMode.className = mode.kind;
+    // (the picture's name for a screen reader: the level, and what is happening on it)
+    const named = `${game.level.name}. ${mode.text}`;
+    if (canvas.getAttribute('aria-label') !== named) canvas.setAttribute('aria-label', named);
     setText(txtCost, formatMoney(game.cost));
     setText(txtBudget, formatMoney(game.level.budget));
     if (shownLoad !== `${game.level.id}|${language()}`) {

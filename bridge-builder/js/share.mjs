@@ -59,14 +59,19 @@ export function encodeBridge(structure) {
   return [VERSION, structure.level, joints, links].join("~");
 }
 
+/** The longest packed bridge read (characters), well above the biggest one allowed. */
+export const MAX_BRIDGE_TEXT = 65536;
+
 /**
  * The structure in a packed bridge. Only the format is checked here; whether it makes a
  * valid structure is up to {@link import("./scene.js").Scene.load}.
  * @param {string} text
  * @returns {import("./scene.js").SavedStructure & { level: string }}
- * @throws {Error} if the text is not a packed bridge
+ * @throws {Error} if the text is not a packed bridge, or far longer than any real one
  */
 export function decodeBridge(text) {
+  // (the biggest bridge a link may hold packs into about 50 KiB: refused before the work)
+  if (text.length > MAX_BRIDGE_TEXT) throw new Error("bridge link too long");
   const parts = text.split("~");
   if (parts.length !== 4) throw new Error("not a bridge link");
   const [version, level, jointText, linkText] = parts;

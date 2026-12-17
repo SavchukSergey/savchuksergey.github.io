@@ -63,7 +63,7 @@
   </svg>
 
   <div id="game-container">
-    <canvas id="game-canvas"></canvas>
+    <canvas id="game-canvas" role="img" aria-label="Bridge Builder"></canvas>
   </div>
 
   <header id="control-panel">
@@ -105,7 +105,7 @@
       <div id="simulation-time" class="chip" title="How long the test has run" data-i18n-title="ui.timeTitle">
         <svg class="icon"><use href="#icon-clock" /></svg><span id="simulation-time-value">0.00s</span>
       </div>
-      <div id="mode-label"></div>
+      <div id="mode-label" aria-live="polite"></div>
     </div>
 
     <div class="group">
