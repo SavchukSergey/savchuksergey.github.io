@@ -12,3 +12,6 @@ Public pages, published from a private repository:
 - [Packwatch privacy policy](https://savchuksergey.github.io/packwatch/privacy.html)
 
 `packwatch/` is replaced on every deploy; don't edit it here.
+- [Zapper privacy policy](https://savchuksergey.github.io/zapper/privacy.html)
+
+`zapper/` is replaced on every deploy; don't edit it here.

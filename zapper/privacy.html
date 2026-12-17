@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="theme-color" content="#0e111c">
+  <title>Zapper: privacy</title>
+  <link rel="icon" href="icon.png">
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; padding: 32px 16px; background: #0e111c; color: #e6e9f5;
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    main { max-width: 680px; margin: 0 auto; }
+    header { display: flex; align-items: center; gap: 16px; margin-bottom: 8px; }
+    header img { width: 64px; height: 64px; border-radius: 14px; }
+    h1 { color: #8ea6ff; font-size: 28px; margin: 0; }
+    h2 { font-size: 18px; margin: 28px 0 6px; }
+    p, li { color: #c6cbe0; }
+    ul { padding-left: 22px; }
+    a { color: #9fb3ff; }
+    nav a { margin-right: 12px; }
+    .muted { color: #8a90aa; font-size: 14px; }
+    hr { border: 0; border-top: 1px solid #262b40; margin: 40px 0; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.png" alt="">
+    <h1>Zapper: privacy</h1>
+  </header>
+  <nav class="muted"><a href="#en">English</a><a href="#uk">Українська</a></nav>
+  <p class="muted">The Zapper app for Android, by The Bender. Last updated 17 December 2026.</p>
+
+  <section id="en" lang="en">
+    <p>Zapper is a remote control for LG webOS smart TVs. It talks only to TVs on your own
+      home network. It collects nothing about you and sends nothing to the developer or to
+      anyone else. There are no accounts, no ads, no in-app purchases, no analytics, no crash
+      reporting and no tracking.</p>
+
+    <h2>What goes over your network</h2>
+    <ul>
+      <li><b>Finding TVs:</b> while you search, the app sends a standard discovery request
+        (SSDP) to your local network. TVs that answer report their name and model.</li>
+      <li><b>Controlling the TV:</b> the app connects to the TV you chose, directly over your
+        network. It sends your key presses, pointer movements, typed text, app launches and
+        input changes, and reads back the volume, the power state, the list of apps and
+        inputs (with their icons), the app in front, the model name and the TV's network
+        (MAC) address.</li>
+      <li><b>Turning the TV on:</b> the app sends a Wake-on-LAN packet to your local network
+        containing the TV's MAC address.</li>
+    </ul>
+    <p>None of this leaves your home network. The app uses the Android "internet" permission
+      only because Android requires it for any network connection, including one to a TV in
+      the same room. The only time anything is opened on the internet is when you tap
+      "Privacy policy", which opens this page in your browser.</p>
+
+    <h2>What stays on your phone</h2>
+    <ul>
+      <li><b>Saved TVs:</b> each TV's name (and the name you gave it), network address, MAC
+        address, model and when you last used it.</li>
+      <li><b>Pairing:</b> the key the TV issues when you accept the app, and the fingerprint
+        of the TV's security certificate. These are kept in encrypted storage on the phone
+        and are not backed up.</li>
+      <li><b>App settings:</b> theme, language, haptics, keep screen on and volume keys.</li>
+    </ul>
+    <p>Text you type with the keyboard is sent to the TV and not saved.</p>
+
+    <h2>How to delete it</h2>
+    <ul>
+      <li>One TV: on the app's home screen, open the TV's menu and choose Remove. Its pairing
+        is deleted too.</li>
+      <li>Everything: uninstall the app, or clear its storage in the phone's app settings.</li>
+    </ul>
+    <p>To stop the TV from accepting the app, remove it from the TV's list of connected
+      mobile devices (in the TV's settings).</p>
+
+    <h2>Children</h2>
+    <p>The app collects no personal information from anyone, including children.</p>
+
+    <h2>Trademarks</h2>
+    <p>Zapper is an independent app, not made or endorsed by LG Electronics. LG and webOS are
+      trademarks of their respective owners.</p>
+
+    <h2>Contact</h2>
+    <p>Questions: The Bender, <a href="mailto:savchuk.sergey@gmail.com">savchuk.sergey@gmail.com</a>.
+      If this policy changes, the new version will be published on this page.</p>
+  </section>
+
+  <hr>
+
+  <section id="uk" lang="uk">
+    <h2 style="margin-top:0">Українською</h2>
+    <p>Zapper — це пульт для смарт-телевізорів LG з webOS. Він спілкується лише з
+      телевізорами у вашій домашній мережі. Він нічого не збирає про вас і нічого не надсилає
+      розробнику чи будь-кому іншому. Немає облікових записів, реклами, покупок у застосунку,
+      аналітики, звітів про збої чи стеження.</p>
+
+    <h2>Що передається вашою мережею</h2>
+    <ul>
+      <li><b>Пошук телевізорів:</b> під час пошуку застосунок надсилає у вашу локальну мережу
+        стандартний запит (SSDP). Телевізори, що відповідають, повідомляють свою назву й
+        модель.</li>
+      <li><b>Керування телевізором:</b> застосунок підключається до вибраного телевізора
+        напряму через вашу мережу. Він надсилає натискання кнопок, рухи вказівника, набраний
+        текст, запуск застосунків і зміну входів, а отримує гучність, стан живлення, список
+        застосунків і входів (з іконками), застосунок на екрані, модель і мережеву (MAC)
+        адресу телевізора.</li>
+      <li><b>Увімкнення телевізора:</b> застосунок надсилає у локальну мережу пакет
+        Wake-on-LAN з MAC-адресою телевізора.</li>
+    </ul>
+    <p>Ніщо з цього не виходить за межі вашої домашньої мережі. Застосунок використовує
+      дозвіл Android «інтернет» лише тому, що Android вимагає його для будь-якого мережевого
+      з'єднання, навіть із телевізором у тій самій кімнаті. В інтернеті щось відкривається
+      тільки тоді, коли ви натискаєте «Політика конфіденційності»: ця сторінка відкривається у
+      браузері.</p>
+
+    <h2>Що зберігається на телефоні</h2>
+    <ul>
+      <li><b>Збережені телевізори:</b> назва телевізора (і назва, яку ви дали), мережева
+        адреса, MAC-адреса, модель і коли ви користувалися ним востаннє.</li>
+      <li><b>Сполучення:</b> ключ, який видає телевізор, коли ви приймаєте застосунок, і
+        відбиток сертифіката безпеки телевізора. Вони зберігаються в зашифрованому сховищі на
+        телефоні й не потрапляють у резервні копії.</li>
+      <li><b>Налаштування:</b> тема, мова, вібровідгук, екран не гасне, кнопки гучності.</li>
+    </ul>
+    <p>Текст, набраний клавіатурою, надсилається на телевізор і не зберігається.</p>
+
+    <h2>Як це видалити</h2>
+    <ul>
+      <li>Один телевізор: на головному екрані відкрийте меню телевізора й виберіть «Видалити».
+        Його сполучення теж видаляється.</li>
+      <li>Усе: видаліть застосунок або очистьте його дані в налаштуваннях телефона.</li>
+    </ul>
+    <p>Щоб телевізор більше не приймав застосунок, видаліть його зі списку під'єднаних
+      мобільних пристроїв у налаштуваннях телевізора.</p>
+
+    <h2>Діти</h2>
+    <p>Застосунок не збирає персональних даних ні від кого, зокрема від дітей.</p>
+
+    <h2>Торговельні марки</h2>
+    <p>Zapper — незалежний застосунок, не створений і не схвалений LG Electronics. LG і webOS
+      — торговельні марки відповідних власників.</p>
+
+    <h2>Контакти</h2>
+    <p>Питання: The Bender, <a href="mailto:savchuk.sergey@gmail.com">savchuk.sergey@gmail.com</a>.
+      Якщо політика зміниться, нова версія з'явиться на цій сторінці.</p>
+  </section>
+</main>
+</body>
+</html>
