@@ -33,12 +33,13 @@
     <h1>Packwatch: privacy</h1>
   </header>
   <nav class="muted"><a href="#en">English</a><a href="#uk">Українська</a><a href="#ru">Русский</a></nav>
-  <p class="muted">The Packwatch app for Android, by The Bender. Last updated 15 December 2026.</p>
+  <p class="muted">The Packwatch app for Android and iPhone, by The Bender. Last updated 17 December 2026.</p>
 
   <section id="en" lang="en">
     <p>Packwatch shows the state of a JK BMS battery pack over Bluetooth. It collects nothing
       about you and sends nothing to the developer or to anyone else. The app has no internet
-      access at all: it does not ask Android for the internet permission. There are no accounts,
+      access at all: on Android it does not ask for the internet permission, and on iPhone it
+      makes no network connections. There are no accounts,
       no ads, no in-app purchases, no analytics, no crash reporting and no tracking.</p>
 
     <h2>What the app reads from your battery</h2>
@@ -54,8 +55,8 @@
     </ul>
     <p>The app writes to the BMS only when you change a setting, flip a switch or calibrate
       it. A name you give the battery is kept in the app, not written to the BMS.</p>
-    <p>While you scan, Android shows the app the names, Bluetooth addresses and signal strength
-      of Bluetooth devices nearby, so you can pick your battery. They are not saved unless you
+    <p>While you scan, the phone shows the app the names, Bluetooth addresses (on iPhone, an
+      identifier iOS assigns instead) and signal strength of Bluetooth devices nearby, so you can pick your battery. They are not saved unless you
       connect to one.</p>
 
     <h2>What stays on your phone</h2>
@@ -79,27 +80,33 @@
       <li>History of a battery: connect to it, then Settings → Clear history of &lt;battery&gt;.</li>
       <li>Alarm history: Alarms and history → Clear history.</li>
       <li>A saved battery: long-press it on the connect screen and choose Forget. This removes it
-        from the list; its history stays until you clear it as above, or clear the app's data.</li>
-      <li>Everything: Android Settings → Apps → Packwatch → Storage → Clear data, or uninstall the
-        app.</li>
+        from the list; its history stays until you clear it as above, or remove everything as below.</li>
+      <li>Everything: on Android, Settings → Apps → Packwatch → Storage → Clear data, or uninstall
+        the app. On iPhone, delete the app (iOS has no Clear data for a single app).</li>
     </ul>
     <p>If you have turned on your phone's own backup, Android may copy this app data to your
       Google account's backup so it comes back on a new phone. That is Android's backup, under
-      your Google account's settings; the developer never sees it.</p>
+      your Google account's settings; the developer never sees it. On iPhone, if you have turned
+      on iCloud Backup, iOS may include this app data in your iCloud backup, under your Apple
+      Account; the developer never sees that either.</p>
 
     <h2>Exports</h2>
     <p>The export buttons in Charts and in Alarms and history make a CSV file of your logged
-      points or alarms and open Android's share menu. The file goes only where you send it: the
+      points or alarms and open the phone's share menu (the share sheet on iPhone). The file goes only where you send it: the
       app you pick (email, a messenger, a cloud drive) receives it, and that app's own privacy
       policy applies from then on. Packwatch keeps a copy only in its cache folder on your phone,
-      which Android may clear at any time and which Clear data removes.</p>
+      which the system may clear at any time and which Clear data or deleting the app removes.</p>
 
     <h2>Notifications</h2>
     <p>With Keep logging in background on, Android shows a notification with the battery name and
       its voltage, charge and current, and battery alarms raise alerts. They are made on the
       phone and shown only on it.</p>
+    <p>On iPhone there is no such notification or switch: while connected, iOS's Bluetooth
+      background mode keeps Packwatch logging in the background (swiping it away stops it), and
+      battery alarms show only in the app.</p>
 
     <h2>Permissions</h2>
+    <p><b>Android:</b></p>
     <ul>
       <li><b>Nearby devices</b> (Bluetooth scan and connect, Android 12 and later): to find and
         talk to your BMS. The app declares to Android that it never uses Bluetooth scans to work
@@ -110,6 +117,12 @@
         ask for location on Android 12 and later.</li>
       <li><b>Notifications, foreground service and wake lock:</b> to keep logging with the screen
         off when you turn that on, and to alert you about battery alarms.</li>
+    </ul>
+    <p><b>iPhone:</b></p>
+    <ul>
+      <li><b>Bluetooth:</b> iOS asks once; it is needed to find and talk to your BMS, and you can
+        change it in Settings → Privacy &amp; Security → Bluetooth. Packwatch asks for nothing
+        else on iPhone, location included.</li>
     </ul>
     <p>The app does not use the internet, your contacts, camera, microphone, photos or files.
       The Privacy policy link in the app opens this page in your browser; the browser, not
@@ -133,7 +146,8 @@
     <h2>Українською</h2>
     <p>Packwatch показує стан батареї з JK BMS через Bluetooth. Він нічого про вас не збирає і
       нічого не надсилає ні розробнику, ні комусь іншому. Застосунок узагалі не має доступу до
-      інтернету: він не просить в Android дозволу на інтернет. Немає облікових записів, реклами,
+      інтернету: на Android він не просить дозволу на інтернет, а на iPhone не встановлює жодних
+      мережевих з'єднань. Немає облікових записів, реклами,
       покупок у застосунку, аналітики, звітів про збої чи стеження.</p>
 
     <h2>Що застосунок читає з батареї</h2>
@@ -143,8 +157,8 @@
       подій BMS та відомості про пристрій (модель, версії апаратного й програмного забезпечення,
       назву в BMS, дату виготовлення, серійний номер, час роботи й кількість увімкнень). У BMS
       застосунок записує лише тоді, коли ви змінюєте налаштування, перемикач або робите
-      калібрування; ваша назва батареї зберігається в застосунку, а не в BMS. Під час пошуку Android показує застосунку назви, Bluetooth-адреси й рівень
-      сигналу пристроїв поруч, щоб ви могли вибрати свою батарею; вони не зберігаються, якщо ви
+      калібрування; ваша назва батареї зберігається в застосунку, а не в BMS. Під час пошуку телефон показує застосунку назви, Bluetooth-адреси (на iPhone —
+      ідентифікатор, який призначає iOS) і рівень сигналу пристроїв поруч, щоб ви могли вибрати свою батарею; вони не зберігаються, якщо ви
       не підключитеся.</p>
 
     <h2>Що зберігається на телефоні</h2>
@@ -168,26 +182,33 @@
       <li>Історію батареї: підключіться до неї, Налаштування → Очистити історію «…».</li>
       <li>Історію тривог: Тривоги та історія → Очистити історію.</li>
       <li>Збережену батарею: довге натискання на екрані підключення → Забути. Її історія
-        залишається, доки ви її не очистите або не очистите дані застосунку.</li>
-      <li>Усе: Налаштування Android → Застосунки → Packwatch → Пам'ять → Очистити дані, або
-        видаліть застосунок.</li>
+        залишається, доки ви її не очистите або не видалите все, як нижче.</li>
+      <li>Усе: на Android — Налаштування → Застосунки → Packwatch → Пам'ять → Очистити дані, або
+        видаліть застосунок. На iPhone видаліть застосунок (окремого «Очистити дані» в iOS
+        немає).</li>
     </ul>
     <p>Якщо на телефоні ввімкнено резервне копіювання Android, Android може скопіювати ці дані в
-      резервну копію вашого облікового запису Google; розробник її не бачить.</p>
+      резервну копію вашого облікового запису Google; розробник її не бачить. На iPhone, якщо
+      ввімкнено резервне копіювання iCloud, iOS може додати ці дані до резервної копії в iCloud
+      вашого облікового запису Apple; розробник її теж не бачить.</p>
 
     <h2>Експорт</h2>
     <p>Кнопки експорту в Графіках і в Тривогах та історії створюють CSV-файл і відкривають меню
-      «Поділитися» Android. Файл потрапляє лише туди, куди ви його надішлете: його отримує
+      «Поділитися» телефона (на iPhone — меню поширення). Файл потрапляє лише туди, куди ви його надішлете: його отримує
       вибраний вами застосунок (пошта, месенджер, хмарний диск), і далі діє політика
       конфіденційності цього застосунку. Packwatch лишає копію тільки у своїй папці кешу на
-      телефоні; Android може її очистити, а «Очистити дані» видаляє її.</p>
+      телефоні; система може її очистити, а «Очистити дані» чи видалення застосунку видаляє її.</p>
 
     <h2>Сповіщення</h2>
     <p>Коли ввімкнено запис у фоні, Android показує сповіщення з назвою батареї, напругою,
       зарядом і струмом, а тривоги батареї надходять як сповіщення. Вони створюються на телефоні
       й показуються тільки на ньому.</p>
+    <p>На iPhone такого сповіщення й перемикача немає: під час підключення фоновий режим
+      Bluetooth в iOS дає Packwatch вести запис у фоні (якщо змахнути застосунок, запис
+      зупиниться), а тривоги батареї показуються лише в застосунку.</p>
 
     <h2>Дозволи</h2>
+    <p><b>Android:</b></p>
     <ul>
       <li><b>Пристрої поблизу</b> (пошук і підключення Bluetooth, Android 12 і новіші): щоб
         знайти BMS і зв'язуватися з нею. Застосунок повідомляє Android, що ніколи не визначає
@@ -198,6 +219,12 @@
         місцезнаходження і не просить цього дозволу на Android 12 і новіших.</li>
       <li><b>Сповіщення, фонова служба та блокування сну:</b> щоб вести запис із вимкненим
         екраном, коли ви це ввімкнете, і повідомляти про тривоги батареї.</li>
+    </ul>
+    <p><b>iPhone:</b></p>
+    <ul>
+      <li><b>Bluetooth:</b> iOS запитує один раз; потрібен, щоб знайти BMS і зв'язуватися з нею,
+        змінити можна в Параметри → Конфіденційність і безпека → Bluetooth. Більше нічого, зокрема
+        місцезнаходження, Packwatch на iPhone не просить.</li>
     </ul>
     <p>Застосунок не використовує інтернет, контакти, камеру, мікрофон, фото чи файли.
       Посилання «Політика конфіденційності» в застосунку відкриває цю сторінку у вашому браузері;
@@ -219,7 +246,8 @@
     <h2>По-русски</h2>
     <p>Packwatch показывает состояние батареи с JK BMS по Bluetooth. Он ничего о вас не собирает
       и ничего не отправляет ни разработчику, ни кому-либо ещё. У приложения вообще нет доступа к
-      интернету: оно не запрашивает у Android разрешение на интернет. Нет учётных записей,
+      интернету: на Android оно не запрашивает разрешение на интернет, а на iPhone не
+      устанавливает никаких сетевых соединений. Нет учётных записей,
       рекламы, покупок в приложении, аналитики, отчётов о сбоях и слежки.</p>
 
     <h2>Что приложение читает из батареи</h2>
@@ -229,8 +257,8 @@
       BMS, журнал событий BMS и сведения об устройстве (модель, версии аппаратного и программного
       обеспечения, имя в BMS, дату изготовления, серийный номер, время работы и число включений).
       В BMS приложение записывает только когда вы меняете настройку, переключатель или
-      делаете калибровку; ваше название батареи хранится в приложении, а не в BMS. Во время поиска Android показывает приложению имена, Bluetooth-адреса
-      и уровень сигнала устройств рядом, чтобы вы могли выбрать свою батарею; они не сохраняются,
+      делаете калибровку; ваше название батареи хранится в приложении, а не в BMS. Во время поиска телефон показывает приложению имена, Bluetooth-адреса
+      (на iPhone — идентификатор, который назначает iOS) и уровень сигнала устройств рядом, чтобы вы могли выбрать свою батарею; они не сохраняются,
       если вы не подключитесь.</p>
 
     <h2>Что хранится на телефоне</h2>
@@ -254,26 +282,33 @@
       <li>Историю батареи: подключитесь к ней, Настройки → Очистить историю «…».</li>
       <li>Историю тревог: Тревоги и история → Очистить историю.</li>
       <li>Сохранённую батарею: долгое нажатие на экране подключения → Забыть. Её история
-        остаётся, пока вы её не очистите или не очистите данные приложения.</li>
-      <li>Всё: Настройки Android → Приложения → Packwatch → Память → Очистить данные, или удалите
-        приложение.</li>
+        остаётся, пока вы её не очистите или не удалите всё, как ниже.</li>
+      <li>Всё: на Android — Настройки → Приложения → Packwatch → Память → Очистить данные, или
+        удалите приложение. На iPhone удалите приложение (отдельного «Очистить данные» в iOS
+        нет).</li>
     </ul>
     <p>Если на телефоне включено резервное копирование Android, Android может скопировать эти
-      данные в резервную копию вашего аккаунта Google; разработчик её не видит.</p>
+      данные в резервную копию вашего аккаунта Google; разработчик её не видит. На iPhone, если
+      включено резервное копирование iCloud, iOS может добавить эти данные в резервную копию в
+      iCloud вашего аккаунта Apple; разработчик её тоже не видит.</p>
 
     <h2>Экспорт</h2>
     <p>Кнопки экспорта в Графиках и в Тревогах и истории создают CSV-файл и открывают меню
-      «Поделиться» Android. Файл попадает только туда, куда вы его отправите: его получает
+      «Поделиться» телефона (на iPhone — меню «Поделиться» iOS). Файл попадает только туда, куда вы его отправите: его получает
       выбранное вами приложение (почта, мессенджер, облачный диск), и дальше действует политика
       конфиденциальности этого приложения. Packwatch оставляет копию только в своей папке кэша на
-      телефоне; Android может её очистить, а «Очистить данные» удаляет её.</p>
+      телефоне; система может её очистить, а «Очистить данные» или удаление приложения удаляет её.</p>
 
     <h2>Уведомления</h2>
     <p>Когда включена запись в фоне, Android показывает уведомление с именем батареи,
       напряжением, зарядом и током, а тревоги батареи приходят как уведомления. Они создаются на
       телефоне и показываются только на нём.</p>
+    <p>На iPhone такого уведомления и переключателя нет: во время подключения фоновый режим
+      Bluetooth в iOS позволяет Packwatch вести запись в фоне (если смахнуть приложение, запись
+      остановится), а тревоги батареи показываются только в приложении.</p>
 
     <h2>Разрешения</h2>
+    <p><b>Android:</b></p>
     <ul>
       <li><b>Устройства поблизости</b> (поиск и подключение Bluetooth, Android 12 и новее): чтобы
         найти BMS и связываться с ней. Приложение сообщает Android, что никогда не определяет
@@ -284,6 +319,12 @@
         местоположение и не запрашивает это разрешение на Android 12 и новее.</li>
       <li><b>Уведомления, фоновая служба и блокировка сна:</b> чтобы вести запись с выключенным
         экраном, когда вы это включите, и сообщать о тревогах батареи.</li>
+    </ul>
+    <p><b>iPhone:</b></p>
+    <ul>
+      <li><b>Bluetooth:</b> iOS спрашивает один раз; нужен, чтобы найти BMS и связываться с ней,
+        изменить можно в Настройки → Конфиденциальность и безопасность → Bluetooth. Больше ничего,
+        в том числе местоположение, Packwatch на iPhone не запрашивает.</li>
     </ul>
     <p>Приложение не использует интернет, контакты, камеру, микрофон, фото или файлы. Ссылка
       «Политика конфиденциальности» в приложении открывает эту страницу в вашем браузере; её
