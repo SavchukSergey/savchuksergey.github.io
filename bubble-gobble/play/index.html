@@ -17,6 +17,13 @@
   <base href="/bubble-gobble/play/">
 
   <meta charset="UTF-8">
+  <!--
+    Everything comes from this site, except the fallback fonts for emoji and
+    other letters from Google Fonts (as the privacy policy says): no scripts
+    or CanvasKit from a CDN, and nothing is sent anywhere else.
+    'wasm-unsafe-eval' lets CanvasKit's WebAssembly start.
+  -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' data: blob: https://fonts.gstatic.com; worker-src 'self' blob:; media-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="Bubble Gobble: swim, gobble smaller bubbles and grow. A gentle game for kids.">
 
