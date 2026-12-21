@@ -14,10 +14,28 @@
     // Load the simulator scripts in order, tagged with the build's asset version (?v=...) so a new
     // release never runs against stale cached JS. Standalone debugging works without ?v.
     (function () {
+      // Until main.js installs its own error reporting, a script that fails to load (a dropped
+      // connection) or throws while starting is reported to the app here; otherwise the app would
+      // wait for its load timeout and then blame the graphics.
+      var reported = false;
+      function report(msg) {
+        if (reported) return;
+        reported = true;
+        var s = JSON.stringify({ t: 'error', msg: msg });
+        if (window.FlutterBridge) window.FlutterBridge.postMessage(s);
+        else if (window.parent !== window) window.parent.postMessage(s, location.origin);
+      }
+      window.qsimLoadFailed = function (file) {
+        report('Could not load the simulator (' + file + '). Check your connection, then reload.');
+      };
+      window.addEventListener('error', function (e) {
+        if (!window.onerror) report('The simulator failed to start: ' + e.message);
+      });
       var v = new URLSearchParams(location.search).get('v');
       var files = ['three.min.js', 'noise.js', 'terrain.js', 'world.js', 'drone.js', 'lessons.js', 'replay.js', 'audio.js', 'minimap.js', 'main.js'];
       for (var i = 0; i < files.length; i++) {
-        document.write('<script src="' + files[i] + (v ? '?v=' + encodeURIComponent(v) : '') + '"><\/script>');
+        document.write('<script src="' + files[i] + (v ? '?v=' + encodeURIComponent(v) : '') +
+          '" onerror="qsimLoadFailed(\'' + files[i] + '\')"><\/script>');
       }
     })();
   </script>
