@@ -1,0 +1,581 @@
+// Scene construction: sky, lights, terrain material, water, vegetation, buildings, collision.
+(function () {
+  'use strict';
+  const { Terrain, MAPS, lin } = window.QTerrain;
+  const { mulberry32 } = window.QNoise;
+
+  const NOISE_GLSL = `
+    float qhash(vec2 p){ p = mod(p, 289.0); return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float qnoise(vec2 p){
+      vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.0-2.0*f);
+      return mix(mix(qhash(i), qhash(i+vec2(1.0,0.0)), u.x), mix(qhash(i+vec2(0.0,1.0)), qhash(i+vec2(1.0,1.0)), u.x), u.y);
+    }
+    float qfbm(vec2 p){ float s=0.0, a=0.5; for(int i=0;i<5;i++){ s+=a*qnoise(p); p=p*2.03+vec2(17.0,9.0); a*=0.5; } return s; }
+  `;
+
+  // ---------------------------------------------------------------- geometry helpers
+  function part(geo, colorHex, matrix) {
+    let g = geo.index ? geo.toNonIndexed() : geo.clone();
+    g.deleteAttribute('uv');
+    if (matrix) g.applyMatrix4(matrix);
+    const c = lin(colorHex), n = g.attributes.position.count, col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { col[i * 3] = c[0]; col[i * 3 + 1] = c[1]; col[i * 3 + 2] = c[2]; }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    return g;
+  }
+  function merge(parts) {
+    let total = 0; for (const p of parts) total += p.attributes.position.count;
+    const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), col = new Float32Array(total * 3);
+    let o = 0;
+    for (const p of parts) {
+      pos.set(p.attributes.position.array, o * 3);
+      nor.set(p.attributes.normal.array, o * 3);
+      col.set(p.attributes.color.array, o * 3);
+      o += p.attributes.position.count;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.computeBoundingSphere();
+    return g;
+  }
+  const M = (x, y, z, sx = 1, sy = 1, sz = 1, ry = 0) => new THREE.Matrix4().compose(
+    new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry), new THREE.Vector3(sx, sy, sz));
+
+  function jitter(geo, amount, seed) {
+    const r = mulberry32(seed), p = geo.attributes.position;
+    const map = new Map();
+    for (let i = 0; i < p.count; i++) {
+      const key = `${p.getX(i).toFixed(3)},${p.getY(i).toFixed(3)},${p.getZ(i).toFixed(3)}`;
+      if (!map.has(key)) map.set(key, [(r() - 0.5) * amount, (r() - 0.5) * amount, (r() - 0.5) * amount]);
+      const d = map.get(key);
+      p.setXYZ(i, p.getX(i) + d[0], p.getY(i) + d[1], p.getZ(i) + d[2]);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  const TREE_GEO = {
+    pine: () => merge([
+      part(new THREE.CylinderGeometry(0.16, 0.28, 2.6, 6), 0x5a3d26, M(0, 1.3, 0)),
+      part(new THREE.ConeGeometry(2.3, 4.2, 9), 0x2f5a2c, M(0, 4.0, 0)),
+      part(new THREE.ConeGeometry(1.8, 3.6, 9), 0x356630, M(0, 6.2, 0)),
+      part(new THREE.ConeGeometry(1.2, 3.0, 8), 0x3b6e34, M(0, 8.4, 0)),
+    ]),
+    broad: () => merge([
+      part(new THREE.CylinderGeometry(0.2, 0.34, 3.4, 6), 0x5e4630, M(0, 1.7, 0)),
+      part(jitter(new THREE.IcosahedronGeometry(2.6, 1), 0.7, 3).toNonIndexed(), 0x4d7a2f, M(0, 5.2, 0, 1, 0.85, 1)),
+      part(jitter(new THREE.IcosahedronGeometry(1.7, 1), 0.5, 5).toNonIndexed(), 0x5a8a36, M(1.2, 4.4, 0.6, 1, 0.85, 1)),
+    ]),
+    shrub: () => merge([
+      part(jitter(new THREE.IcosahedronGeometry(0.75, 1), 0.3, 7).toNonIndexed(), 0x7d7f45, M(0, 0.45, 0, 1.2, 0.7, 1.2)),
+    ]),
+    cactus: () => merge([
+      part(new THREE.CylinderGeometry(0.24, 0.27, 3.2, 8), 0x4f7a3a, M(0, 1.6, 0)),
+      part(new THREE.CylinderGeometry(0.15, 0.15, 1.2, 7), 0x4f7a3a, M(0.55, 2.1, 0)),
+      part(new THREE.CylinderGeometry(0.15, 0.15, 0.6, 7), 0x4f7a3a, new THREE.Matrix4().makeRotationZ(Math.PI / 2).setPosition(0.3, 1.5, 0)),
+      part(new THREE.CylinderGeometry(0.13, 0.13, 0.9, 7), 0x4f7a3a, M(-0.5, 1.9, 0)),
+      part(new THREE.CylinderGeometry(0.13, 0.13, 0.5, 7), 0x4f7a3a, new THREE.Matrix4().makeRotationZ(Math.PI / 2).setPosition(-0.27, 1.45, 0)),
+    ]),
+  };
+
+  // Distant versions (beyond NEAR_TREES): the same silhouette and colours with ~1/8 of the
+  // triangles. Most visible trees are far away, so this is most of the vegetation's GPU cost.
+  const TREE_FAR_GEO = {
+    pine: () => merge([
+      part(new THREE.CylinderGeometry(0.2, 0.28, 2.6, 4, 1, true), 0x5a3d26, M(0, 1.3, 0)),
+      part(new THREE.ConeGeometry(2.3, 8.6, 6, 1, true), 0x33602f, M(0, 5.6, 0)),
+    ]),
+    broad: () => merge([
+      part(new THREE.CylinderGeometry(0.25, 0.34, 3.4, 4, 1, true), 0x5e4630, M(0, 1.7, 0)),
+      part(new THREE.IcosahedronGeometry(2.9, 0), 0x527f32, M(0.35, 5.0, 0.2, 1.05, 0.85, 1)),
+    ]),
+    shrub: () => merge([
+      part(new THREE.OctahedronGeometry(0.8, 0), 0x7d7f45, M(0, 0.45, 0, 1.2, 0.7, 1.2)),
+    ]),
+    cactus: () => merge([
+      part(new THREE.CylinderGeometry(0.24, 0.27, 3.2, 5, 1, true), 0x4f7a3a, M(0, 1.6, 0)),
+      part(new THREE.CylinderGeometry(0.15, 0.15, 1.2, 4, 1, true), 0x4f7a3a, M(0.55, 2.1, 0)),
+      part(new THREE.CylinderGeometry(0.13, 0.13, 0.9, 4, 1, true), 0x4f7a3a, M(-0.5, 1.9, 0)),
+    ]),
+  };
+  const NEAR_TREES = 260; // m from a chunk's centre (chunks are 120 m) to switch to the detailed trees
+
+  // collision shapes per tree type (scaled by s)
+  const TREE_SHAPE = {
+    pine: { trunk: 0.3, cb: 1.9, top: 9.9, cr: 2.1, cone: true },
+    broad: { trunk: 0.35, cb: 3.0, top: 7.6, cr: 2.9, cone: false, cy: 5.2 },
+    shrub: { trunk: 0.8, cb: 0, top: 1.0, cr: 0, cone: false },
+    cactus: { trunk: 0.45, cb: 0, top: 3.2, cr: 0, cone: false },
+  };
+
+  function makePadTexture(color) {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const g = c.getContext('2d');
+    g.fillStyle = '#2a2d31'; g.beginPath(); g.arc(128, 128, 127, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = color; g.lineWidth = 12; g.beginPath(); g.arc(128, 128, 104, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#f4f4f4'; g.font = 'bold 150px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('H', 128, 136);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+    return t;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Tree collision grid: 20 m cells with integer keys (this runs every 2 ms physics step,
+  // so no string keys / allocations).
+  const TREE_CELL = 20;
+  const treeCellKey = (gx, gz) => (gx + 32768) * 65536 + (gz + 32768);
+
+  class World {
+    constructor(scene, opts) {
+      this.scene = scene;
+      this.opts = opts;
+      this.quality = opts.quality || 'high';
+      this.time = 0;
+      this.colliders = [];  // boxes {min:Vector3,max:Vector3}
+      this.treeGrid = new Map();
+      this.dynamic = [];    // objects with update(dt)
+      this.custom = [];     // objects with collide(pos, radius)
+      this.roofs = [];      // gable roof colliders
+      this._hit = { kind: '', nx: 0, ny: 0, nz: 0, depth: 0 }; // reused collision result
+    }
+
+    build(lesson) {
+      for (const s of this.buildSteps(lesson)) s.run();
+    }
+
+    /** The build as separate steps, so the loader can yield between them and report progress:
+     *  [{key, label, weight, run}]; weight is the step's rough share of the build time. Timings
+     *  (ms per key) end up in this.timings for the performance readout. */
+    buildSteps(lesson) {
+      const T = this.timings = {};
+      const step = (key, label, weight, fn) => ({ key, label, weight, run: () => {
+        const t = performance.now(); fn(); T[key] = Math.round(performance.now() - t);
+      } });
+      return [
+        step('setup', 'Placing buildings…', 1, () => {
+          const terrain = this.terrain = new Terrain(this.opts.map, this.quality);
+          this.def = terrain.def;
+          this.rnd = mulberry32(this.def.seed + 99);
+          this.buildingSites = this._chooseBuildingSites(this.def.buildings || 0);
+          if (lesson && lesson.prepare) lesson.prepare(this);
+        }),
+        step('heights', 'Generating terrain…', 25, () => this.terrain.generateHeights()),
+        step('terrain', 'Building the landscape…', 20, () => { this._setupAtmosphere(); this._setupTerrain(); }),
+        step('objects', 'Adding water and buildings…', 3, () => {
+          this._setupWater(); this._setupBuildings(); this._setupPad(0, 0, '#ffb020'); this._setupCones();
+        }),
+        step('trees', 'Planting trees…', 12, () => this._setupVegetation()),
+      ];
+    }
+
+    // --------------------------------------------------------------- atmosphere
+    _setupAtmosphere() {
+      const def = this.def, scene = this.scene;
+      this.sunDir = new THREE.Vector3(...def.sun).normalize();
+      scene.fog = new THREE.FogExp2(def.fog, def.fogDensity);
+      scene.background = new THREE.Color(def.fog);
+
+      const skyMat = new THREE.ShaderMaterial({
+        side: THREE.BackSide, depthWrite: false, fog: false,
+        uniforms: {
+          top: { value: new THREE.Color(def.skyTop) }, horizon: { value: new THREE.Color(def.skyHorizon) },
+          fogc: { value: new THREE.Color(def.fog) },
+          sunDir: { value: this.sunDir }, sunColor: { value: new THREE.Color(def.sunColor) },
+          cover: { value: def.cloudCover }, time: { value: 0 },
+        },
+        vertexShader: `varying vec3 vDir; void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }`,
+        fragmentShader: `
+          uniform vec3 top, horizon, fogc, sunDir, sunColor; uniform float cover, time; varying vec3 vDir;
+          ${NOISE_GLSL}
+          void main(){
+            vec3 d = normalize(vDir);
+            float h = clamp(d.y, 0.0, 1.0);
+            vec3 col = mix(horizon, top, pow(h, 0.45));
+            col = mix(col, fogc, (1.0 - smoothstep(-0.02, 0.12, d.y)));
+            float s = max(dot(d, sunDir), 0.0);
+            vec2 uv = d.xz / (d.y + 0.12) * 1.3 + vec2(time * 0.004, time * 0.0015);
+            float n = qfbm(uv * 1.6);
+            float c = smoothstep(1.0 - cover - 0.05, 1.0 - cover + 0.35, n) * smoothstep(0.0, 0.2, d.y);
+            vec3 cloud = mix(vec3(0.62, 0.66, 0.72), vec3(1.0), smoothstep(0.3, 0.9, n)) * (0.85 + 0.35 * pow(s, 4.0));
+            col = mix(col, cloud * mix(horizon, vec3(1.0), 0.6), c * 0.9);
+            col += sunColor * (pow(s, 900.0) * 30.0 * (1.0 - c) + pow(s, 10.0) * 0.25);
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }`,
+      });
+      this.skyMat = skyMat;
+      this.sky = new THREE.Mesh(new THREE.SphereGeometry(9000, 32, 16), skyMat);
+      this.sky.renderOrder = -10; this.sky.frustumCulled = false;
+      scene.add(this.sky);
+
+      const hemi = new THREE.HemisphereLight(def.skyHorizon, 0x6b5a40, 1.15);
+      scene.add(hemi);
+      const sun = this.sun = new THREE.DirectionalLight(def.sunColor, 3.2);
+      sun.position.copy(this.sunDir).multiplyScalar(400);
+      if (this.quality !== 'low') {
+        sun.castShadow = true;
+        const sz = this.quality === 'high' ? 2048 : 1024;
+        sun.shadow.mapSize.set(sz, sz);
+        const cam = sun.shadow.camera;
+        cam.left = -70; cam.right = 70; cam.top = 70; cam.bottom = -70; cam.near = 10; cam.far = 900;
+        sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6;
+      }
+      scene.add(sun); scene.add(sun.target);
+    }
+
+    // --------------------------------------------------------------- terrain
+    _setupTerrain() {
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 });
+      mat.onBeforeCompile = (sh) => {
+        sh.vertexShader = sh.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(position, 1.0)).xyz;');
+        sh.fragmentShader = sh.fragmentShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\n' + NOISE_GLSL)
+          .replace('#include <color_fragment>', `#include <color_fragment>
+            {
+              float dist = length(vWPos - cameraPosition);
+              float n1 = qnoise(vWPos.xz * 0.08);
+              float n2 = qnoise(vWPos.xz * 0.45 + 3.0);
+              float n3 = qnoise(vWPos.xz * 2.1 + 7.0);
+              float n4 = qnoise(vWPos.xz * 8.0 + 1.0);
+              float f2 = 1.0 - smoothstep(60.0, 500.0, dist);
+              float f3 = 1.0 - smoothstep(8.0, 120.0, dist);
+              float f4 = 1.0 - smoothstep(2.0, 25.0, dist);
+              float d = (n1 - 0.5) * 0.30 + (n2 - 0.5) * 0.30 * f2 + (n3 - 0.5) * 0.30 * f3 + (n4 - 0.5) * 0.25 * f4;
+              diffuseColor.rgb *= 1.0 + d;
+            }`);
+      };
+      const [inner, far] = this.terrain.buildMeshes(mat);
+      this.scene.add(inner); this.scene.add(far);
+    }
+
+    // --------------------------------------------------------------- water
+    _setupWater() {
+      if (this.terrain.water < -500) return;
+      const def = this.def;
+      const mat = new THREE.ShaderMaterial({
+        transparent: true, fog: true,
+        extensions: { derivatives: true }, // fwidth() on WebGL1
+        uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
+          time: { value: 0 }, top: { value: new THREE.Color(def.skyTop) }, horizon: { value: new THREE.Color(def.skyHorizon) },
+          deep: { value: new THREE.Color(0x1f4a5a) }, sunDir: { value: this.sunDir }, sunColor: { value: new THREE.Color(def.sunColor) },
+        }]),
+        vertexShader: `
+          varying vec3 vW;
+          #include <common>
+          #include <fog_pars_vertex>
+          #include <logdepthbuf_pars_vertex>
+          void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
+          #include <logdepthbuf_vertex>
+          #include <fog_vertex>
+          }`,
+        fragmentShader: `
+          uniform float time; uniform vec3 top, horizon, deep, sunDir, sunColor; varying vec3 vW;
+          #include <fog_pars_fragment>
+          #include <logdepthbuf_pars_fragment>
+          ${NOISE_GLSL}
+          // Anti-aliased waves: each octave fades out once a pixel covers more than ~1/3 of its
+          // period (fw = world size of one pixel), otherwise distant / grazing water sparkles and
+          // shimmers with every tiny camera movement.
+          float octave(float f, float fw){ return 1.0 - smoothstep(0.15, 0.4, f * fw); }
+          float wave(vec2 p, float fw){
+            return qnoise(p*0.15 + vec2(time*0.05, time*0.03)) * 0.6 * octave(0.15, fw)
+                 + qnoise(p*0.6 - vec2(time*0.11, -time*0.07)) * 0.3 * octave(0.6, fw)
+                 + qnoise(p*2.3 + vec2(time*0.3, time*0.2)) * 0.1 * octave(2.3, fw);
+          }
+          void main(){
+            #include <logdepthbuf_fragment>
+            vec2 dw = fwidth(vW.xz);
+            float fw = max(dw.x, dw.y);
+            float e = max(0.25, fw);
+            float dist = length(cameraPosition - vW);
+            float amp = 0.45 * (1.0 - smoothstep(40.0, 1200.0, dist)) + 0.06;
+            float h0 = wave(vW.xz, fw), hx = wave(vW.xz + vec2(e,0.0), fw), hz = wave(vW.xz + vec2(0.0,e), fw);
+            vec3 N = normalize(vec3(-(hx-h0)/e*amp, 1.0, -(hz-h0)/e*amp));
+            vec3 V = normalize(cameraPosition - vW);
+            float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+            vec3 R = reflect(-V, N);
+            vec3 refl = mix(horizon, top, clamp(R.y * 1.5, 0.0, 1.0));
+            vec3 col = mix(deep, refl, clamp(fres, 0.0, 1.0));
+            // glint: widen and dim it as the pixel footprint grows (keeps the energy, avoids fireflies)
+            float gl = clamp(fw * 4.0, 0.0, 1.0);
+            float spec = pow(max(dot(R, sunDir), 0.0), mix(220.0, 40.0, gl));
+            col += sunColor * spec * mix(6.0, 1.2, gl);
+            gl_FragColor = vec4(col, mix(0.78, 0.97, fres));
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            #include <fog_fragment>
+          }`,
+      });
+      this.waterMat = mat;
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(16000, 16000, 1, 1), mat);
+      water.rotation.x = -Math.PI / 2; water.position.y = this.terrain.water;
+      this.scene.add(water);
+    }
+
+    // --------------------------------------------------------------- buildings
+    _chooseBuildingSites(count) {
+      const sites = [], t = this.terrain, rnd = this.rnd;
+      let tries = 0;
+      while (sites.length < count && tries++ < 400) {
+        const a = rnd() * Math.PI * 2, r = 60 + rnd() * (sites.length < 3 ? 160 : 600);
+        const x = Math.cos(a) * r, z = Math.sin(a) * r;
+        const h = t.rawHeight(x, z);
+        if (h < t.water + 2.5) continue;
+        const g = Math.abs(t.rawHeight(x + 8, z) - t.rawHeight(x - 8, z)) + Math.abs(t.rawHeight(x, z + 8) - t.rawHeight(x, z - 8));
+        if (g > 4) continue;
+        if (sites.some(s => Math.hypot(s.x - x, s.z - z) < 40)) continue;
+        const barn = rnd() < 0.3;
+        const w = barn ? 10 : 7 + rnd() * 2, d = barn ? 14 : 8 + rnd() * 3, hh = barn ? 5 : 3 + rnd() * 2.5;
+        const rot = rnd() < 0.5 ? 0 : Math.PI / 2;
+        const y = t.addFlatten(x, z, Math.max(w, d) * 0.8, Math.max(w, d) * 0.8 + 14);
+        t.reserve(x, z, Math.max(w, d) + 6);
+        sites.push({ x, z, y, w, d, h: hh, rot, barn, c: rnd() });
+      }
+      return sites;
+    }
+
+    _setupBuildings() {
+      const parts = [];
+      const wallCols = [0xe9e2d0, 0xd9cdb4, 0xc9c3b8, 0xf0ece2];
+      for (const s of this.buildingSites) {
+        const m = M(s.x, s.y, s.z, 1, 1, 1, s.rot);
+        const wall = s.barn ? 0x8e2b22 : wallCols[Math.floor(s.c * wallCols.length)];
+        const roof = s.barn ? 0x3e3a36 : (s.c > 0.5 ? 0x7a3d2c : 0x4b4f55);
+        parts.push(part(new THREE.BoxGeometry(s.w, s.h + 0.6, s.d), wall, new THREE.Matrix4().multiplyMatrices(m, M(0, (s.h + 0.6) / 2 - 0.6, 0))));
+        // roof prism
+        const rr = s.w * 0.45;
+        const prism = new THREE.CylinderGeometry(rr, rr, s.d + 0.8, 3, 1);
+        prism.rotateX(-Math.PI / 2);
+        const sx = (s.w / 2 + 0.5) / (0.866 * rr);
+        parts.push(part(prism, roof, new THREE.Matrix4().multiplyMatrices(m, M(0, s.h + rr / 2, 0, sx, 1, 1))));
+        // door + windows
+        parts.push(part(new THREE.BoxGeometry(1.1, 2.1, 0.1), 0x4a3424, new THREE.Matrix4().multiplyMatrices(m, M(s.w * 0.2, 1.05, s.d / 2 + 0.04))));
+        for (const wx of [-s.w * 0.25, s.w * 0.25 + 1.2]) {
+          if (s.barn) break;
+          parts.push(part(new THREE.BoxGeometry(1.1, 1.0, 0.1), 0x37495a, new THREE.Matrix4().multiplyMatrices(m, M(wx - 0.6, s.h * 0.6, s.d / 2 + 0.04))));
+        }
+        if (!s.barn) parts.push(part(new THREE.BoxGeometry(0.7, 1.6, 0.7), 0x6b5b50, new THREE.Matrix4().multiplyMatrices(m, M(s.w * 0.25, s.h + rr, -s.d * 0.2))));
+        this._addBuildingColliders(s, rr);
+      }
+      if (!parts.length) return;
+      const mesh = new THREE.Mesh(merge(parts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }));
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      this.scene.add(mesh);
+    }
+
+    /** Colliders matching the building mesh: wall box, gable roof (two slopes + gable ends) and chimney. */
+    _addBuildingColliders(s, rr) {
+      const rot = !!s.rot, V = THREE.Vector3;
+      const hw = (rot ? s.d : s.w) / 2, hd = (rot ? s.w : s.d) / 2;
+      // walls up to the eaves
+      this.colliders.push({ min: new V(s.x - hw, s.y - 1, s.z - hd), max: new V(s.x + hw, s.y + s.h, s.z + hd) });
+      // roof prism: eaves at h (half-width w/2 + 0.5 across the ridge), ridge at h + 1.5 rr, length d + 0.8
+      const across = s.w / 2 + 0.5, along = (s.d + 0.8) / 2;
+      this.roofs.push({ x: s.x, z: s.z, base: s.y + s.h, rise: rr * 1.5, across, along, rot });
+      // chimney (local offset rotated like the mesh: x' = x cos + z sin, z' = -x sin + z cos)
+      if (!s.barn) {
+        const lx = s.w * 0.25, lz = -s.d * 0.2;
+        const cx = s.x + (rot ? lz : lx), cz = s.z + (rot ? -lx : lz), cy = s.y + s.h + rr;
+        this.colliders.push({ min: new V(cx - 0.35, cy - 0.8, cz - 0.35), max: new V(cx + 0.35, cy + 0.8, cz + 0.35) });
+      }
+    }
+
+    /** Sphere vs. gable roof. Returns the scratch hit or null. */
+    _collideRoof(r, pos, radius, hit) {
+      const dx = pos.x - r.x, dz = pos.z - r.z;
+      const u = r.rot ? -dz : dx, v = r.rot ? dx : dz;   // u: across the ridge, v: along it
+      const au = Math.abs(u), av = Math.abs(v);
+      if (au > r.across + radius || av > r.along + radius || pos.y < r.base - radius || pos.y > r.base + r.rise + radius) return null;
+      const k = r.rise / r.across, n = Math.sqrt(1 + k * k);
+      // signed distance to the sloped plane on this side (positive above the roof surface)
+      const surf = r.base + r.rise * (1 - Math.min(au, r.across) / r.across);
+      const dist = (pos.y - surf) / n;
+      if (dist >= radius) return null;
+      const slopeDepth = radius - dist;
+      // alternative exits: past the gable end, or past the eave
+      const endDepth = r.along + radius - av, eaveDepth = r.across + radius - au;
+      hit.kind = 'building';
+      const su = u < 0 ? -1 : 1, sv = v < 0 ? -1 : 1;
+      let nu, nv, ny, depth;
+      if (slopeDepth <= endDepth && slopeDepth <= eaveDepth) { nu = su * k / n; ny = 1 / n; nv = 0; depth = slopeDepth; }
+      else if (endDepth <= eaveDepth) { nu = 0; ny = 0; nv = sv; depth = endDepth; }
+      else { nu = su; ny = 0; nv = 0; depth = eaveDepth; }
+      // back to world axes (inverse of u/v above)
+      hit.nx = r.rot ? nv : nu; hit.nz = r.rot ? -nu : nv; hit.ny = ny; hit.depth = depth;
+      return hit;
+    }
+
+    // --------------------------------------------------------------- pads, markers
+    _setupPad(x, z, color) {
+      const y = this.terrain.heightAt(x, z);
+      const pad = new THREE.Mesh(new THREE.CircleGeometry(2.2, 48),
+        new THREE.MeshStandardMaterial({ map: makePadTexture(color), roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+      pad.rotation.x = -Math.PI / 2; pad.position.set(x, y + 0.03, z);
+      pad.receiveShadow = true;
+      this.scene.add(pad);
+      return pad;
+    }
+    addPad(x, z, color) { return this._setupPad(x, z, color || '#30d0ff'); }
+
+    _setupCones() {
+      const geo = merge([
+        part(new THREE.ConeGeometry(0.18, 0.5, 12), 0xff6a13, M(0, 0.27, 0)),
+        part(new THREE.CylinderGeometry(0.12, 0.14, 0.07, 12), 0xf5f5f5, M(0, 0.25, 0)),
+        part(new THREE.BoxGeometry(0.42, 0.03, 0.42), 0xff6a13, M(0, 0.015, 0)),
+      ]);
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
+      for (let i = 0; i < 8; i++) {
+        const a = i / 8 * Math.PI * 2, r = 10;
+        const x = Math.cos(a) * r, z = Math.sin(a) * r;
+        const c = new THREE.Mesh(geo, mat);
+        c.position.set(x, this.terrain.heightAt(x, z), z);
+        c.castShadow = true;
+        this.scene.add(c);
+      }
+    }
+
+    // --------------------------------------------------------------- vegetation
+    _setupVegetation() {
+      const list = this.terrain.generateVegetation(this.quality);
+      this.treeCount = list.length;
+      this.vegetation = list;
+      const chunk = 120, half = this.terrain.half;
+      const byKey = new Map();
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
+      const geos = {}, farGeos = {};
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+      const col = new THREE.Color();
+      for (const t of list) {
+        const key = t.type + ':' + Math.floor((t.x + half) / chunk) + ':' + Math.floor((t.z + half) / chunk);
+        if (!byKey.has(key)) byKey.set(key, []);
+        byKey.get(key).push(t);
+        // collision grid
+        const gk = treeCellKey(Math.floor(t.x / TREE_CELL), Math.floor(t.z / TREE_CELL));
+        if (!this.treeGrid.has(gk)) this.treeGrid.set(gk, []);
+        this.treeGrid.get(gk).push(t);
+      }
+      this.treeChunks = [];
+      for (const [key, arr] of byKey) {
+        const type = key.split(':')[0];
+        if (!geos[type]) { geos[type] = TREE_GEO[type](); farGeos[type] = TREE_FAR_GEO[type](); }
+        const im = new THREE.InstancedMesh(geos[type], mat, arr.length);
+        let cx = 0, cz = 0;
+        arr.forEach((t, i) => {
+          q.setFromAxisAngle(up, t.rot); s.set(t.s, t.s * (0.85 + t.c * 0.3), t.s); p.set(t.x, t.y, t.z);
+          m.compose(p, q, s); im.setMatrixAt(i, m);
+          col.setRGB(0.8 + t.c * 0.35, 0.85 + ((t.c * 7.3) % 1) * 0.3, 0.8 + ((t.c * 3.1) % 1) * 0.2);
+          im.setColorAt(i, col);
+          cx += t.x; cz += t.z;
+        });
+        im.castShadow = type !== 'shrub';
+        im.computeBoundingSphere();
+        // the distant version shares the per-instance matrices and colours
+        const lo = new THREE.InstancedMesh(farGeos[type], mat, arr.length);
+        lo.instanceMatrix = im.instanceMatrix; lo.instanceColor = im.instanceColor;
+        lo.computeBoundingSphere();
+        lo.visible = false;
+        im.userData.center = new THREE.Vector3(cx / arr.length, 0, cz / arr.length);
+        im.userData.far = lo;
+        this.scene.add(im); this.scene.add(lo);
+        this.treeChunks.push(im);
+      }
+    }
+
+    // --------------------------------------------------------------- per frame
+    update(dt, camPos, focus) {
+      this.time += dt;
+      this.skyMat.uniforms.time.value = this.time;
+      if (this.waterMat) this.waterMat.uniforms.time.value = this.time;
+      this.sky.position.copy(camPos);
+      // shadow follows the drone
+      const f = focus || camPos;
+      const snap = 2;
+      const tx = Math.round(f.x / snap) * snap, ty = Math.round(f.y / snap) * snap, tz = Math.round(f.z / snap) * snap;
+      this.sun.target.position.set(tx, ty, tz);
+      this.sun.position.set(tx, ty, tz).addScaledVector(this.sunDir, 400);
+      const maxD = this.quality === 'low' ? 600 : this.quality === 'medium' ? 900 : 1100;
+      for (const c of this.treeChunks) {
+        const d = Math.hypot(c.userData.center.x - camPos.x, c.userData.center.z - camPos.z);
+        c.visible = d < NEAR_TREES;
+        c.userData.far.visible = d >= NEAR_TREES && d < maxD;
+      }
+      for (const o of this.dynamic) o.update(dt, this.time);
+    }
+
+    // --------------------------------------------------------------- collision
+    // Returns null or {kind, nx, ny, nz, depth}
+    /** Height of the highest surface (terrain, building wall top, roof, platform) below (x, y, z):
+     *  what a downward-looking sensor would measure against. */
+    surfaceBelow(x, y, z) {
+      let h = this.terrain.heightAt(x, z);
+      for (const b of this.colliders) {
+        if (x > b.min.x && x < b.max.x && z > b.min.z && z < b.max.z && b.max.y <= y + 0.05 && b.max.y > h) h = b.max.y;
+      }
+      for (const r of this.roofs) {
+        const dx = x - r.x, dz = z - r.z;
+        const au = Math.abs(r.rot ? -dz : dx), av = Math.abs(r.rot ? dx : dz);
+        if (au > r.across || av > r.along) continue;
+        const surf = r.base + r.rise * (1 - au / r.across);
+        if (surf <= y + 0.05 && surf > h) h = surf;
+      }
+      return h;
+    }
+
+    collide(pos, radius) {
+      for (const c of this.custom) { const h = c.collide(pos, radius); if (h) return h; }
+      const gx = Math.floor(pos.x / TREE_CELL), gz = Math.floor(pos.z / TREE_CELL);
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+        const arr = this.treeGrid.get(treeCellKey(gx + i, gz + j));
+        if (!arr) continue;
+        for (const t of arr) {
+          const sh = TREE_SHAPE[t.type], s = t.s;
+          const dy = pos.y - t.y;
+          if (dy < -radius || dy > sh.top * s * 1.05) continue;
+          const dx = pos.x - t.x, dz = pos.z - t.z;
+          const dh = Math.hypot(dx, dz);
+          let allowed = sh.trunk * s;
+          if (sh.cr > 0 && dy > sh.cb * s) {
+            if (sh.cone) allowed = Math.max(allowed, sh.cr * s * (1 - (dy - sh.cb * s) / ((sh.top - sh.cb) * s)));
+            else {
+              const ey = (dy - sh.cy * s) / (2.3 * s);
+              const k = 1 - ey * ey;
+              if (k > 0) allowed = Math.max(allowed, sh.cr * s * Math.sqrt(k));
+            }
+          }
+          if (dh < allowed + radius) {
+            const inv = dh > 1e-4 ? 1 / dh : 0;
+            const h = this._hit; // scratch: no allocation at 500 Hz
+            h.kind = 'tree'; h.nx = dx * inv; h.ny = 0; h.nz = dz * inv; h.depth = allowed + radius - dh;
+            return h;
+          }
+        }
+      }
+      const hit = this._hit;
+      for (const b of this.colliders) {
+        if (pos.x > b.min.x - radius && pos.x < b.max.x + radius && pos.y > b.min.y - radius && pos.y < b.max.y + radius &&
+            pos.z > b.min.z - radius && pos.z < b.max.z + radius) {
+          // push out along the axis of smallest penetration (no allocation: runs at 500 Hz)
+          let depth = pos.x - (b.min.x - radius), nx = -1, ny = 0, nz = 0, q;
+          if ((q = b.max.x + radius - pos.x) < depth) { depth = q; nx = 1; }
+          if ((q = pos.y - (b.min.y - radius)) < depth) { depth = q; nx = 0; ny = -1; }
+          if ((q = b.max.y + radius - pos.y) < depth) { depth = q; nx = 0; ny = 1; }
+          if ((q = pos.z - (b.min.z - radius)) < depth) { depth = q; nx = 0; ny = 0; nz = -1; }
+          if ((q = b.max.z + radius - pos.z) < depth) { depth = q; nx = 0; ny = 0; nz = 1; }
+          hit.kind = b.kind || 'building'; hit.nx = nx; hit.ny = ny; hit.nz = nz; hit.depth = depth;
+          return hit;
+        }
+      }
+      for (const r of this.roofs) if (this._collideRoof(r, pos, radius, hit)) return hit;
+      return null;
+    }
+
+    addCollider(min, max, kind) { this.colliders.push({ min, max, kind }); }
+  }
+
+  window.QWorld = { World, MAPS, part, merge, M };
+})();

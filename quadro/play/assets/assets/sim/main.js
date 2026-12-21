@@ -1,0 +1,630 @@
+// Simulation host: renderer, camera views, fixed-step physics loop and the Flutter bridge.
+(function () {
+  'use strict';
+  const { World } = window.QWorld;
+  const { Drone, buildDroneModel } = window.QDrone;
+  const { createLesson } = window.QLessons;
+  const V3 = THREE.Vector3;
+  const DEG = Math.PI / 180;
+
+  // ------------------------------------------------------------------ bridge
+  const embedded = !!window.FlutterBridge || window.parent !== window;
+  function send(obj) {
+    const s = JSON.stringify(obj);
+    if (window.FlutterBridge) window.FlutterBridge.postMessage(s);
+    else if (window.parent !== window) window.parent.postMessage(s, location.origin);
+  }
+  window.simReceive = function (msg) {
+    try { handle(typeof msg === 'string' ? JSON.parse(msg) : msg); } catch (e) { console.error(e); }
+  };
+  // Only the embedding Flutter page (same origin) may control the simulator.
+  window.addEventListener('message', (e) => {
+    if (e.source !== window.parent || e.origin !== location.origin) return;
+    if (typeof e.data === 'string' && e.data[0] === '{') window.simReceive(e.data);
+  });
+  window.onerror = (m, src, line) => send({ t: 'error', msg: String(m) + ' @' + line });
+
+  // ------------------------------------------------------------------ renderer
+  // Created by load(), once the graphics quality is known.
+  // High (desktop): logarithmic depth, so a 5 cm near plane (FPV next to the ground) and a 12 km
+  // far plane don't make shorelines and the water surface z-fight. Every fragment then writes its
+  // own depth, which turns off early depth testing; on mobile (tile-based) GPUs that made the
+  // overdraw of terrain, trees and water expensive (a few FPS on a Mali tablet). Medium / low use a
+  // plain depth buffer, the same 5 cm near plane (a larger one clips the pad in front of the FPV
+  // camera) and a 6 km far plane (the thinnest fog, alpine, hides 97 % there). Custom shaders include the logdepthbuf chunks, which compile away when it is off.
+  let renderer = null;
+  const camera = new THREE.PerspectiveCamera(110, 1, 0.05, 12000);
+  function makeRenderer(q) {
+    const logDepth = q === 'high';
+    renderer = new THREE.WebGLRenderer({ antialias: q !== 'low', powerPreference: 'high-performance', logarithmicDepthBuffer: logDepth });
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.shadowMap.type = q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    renderer.autoClear = false;
+    document.body.appendChild(renderer.domElement);
+    camera.near = 0.05;
+    camera.far = logDepth ? 12000 : 6000;
+    camera.updateProjectionMatrix();
+  }
+  // overlay: video static / signal loss / vignette
+  const overlayScene = new THREE.Scene();
+  const overlayCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const overlayMat = new THREE.ShaderMaterial({
+    transparent: true, depthTest: false, depthWrite: false,
+    uniforms: { amount: { value: 0 }, time: { value: 0 }, res: { value: new THREE.Vector2(1, 1) } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `
+      uniform float amount, time; uniform vec2 res; varying vec2 vUv;
+      float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      void main(){
+        vec2 px = floor(vUv * res / 2.0);
+        float n = h(px + fract(time) * 917.0);
+        float line = step(0.985 - amount * 0.25, h(vec2(floor(vUv.y * res.y / 3.0), floor(time * 30.0))));
+        float a = clamp(amount * (0.35 + 0.65 * n) + line * amount, 0.0, 1.0);
+        gl_FragColor = vec4(vec3(n * 0.9), a);
+      }`,
+  });
+  overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), overlayMat));
+
+  function resize() {
+    if (!renderer) return;
+    const w = window.innerWidth, h = window.innerHeight;
+    const q = state.quality;
+    const cap = q === 'high' ? 2 : q === 'medium' ? 1.5 : 1;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap) * state.resScale);
+    renderer.setSize(w, h);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+    overlayMat.uniforms.res.value.set(w, h);
+  }
+  window.addEventListener('resize', () => resize());
+
+  // ------------------------------------------------------------------ state
+  const state = {
+    scene: null, world: null, drone: null, model: null, lesson: null,
+    input: { roll: 0, pitch: 0, yaw: 0, throttle: 0 },
+    view: 'fpv', paused: false, loaded: false, quality: 'high', resScale: 1, slowT: 0, adaptT: 0,
+    cfg: {}, acc: 0, lacc: 0, last: performance.now(), telemT: 0, lessonT: 0,
+    fps: 60, fpsAcc: 0, fpsN: 0, camPos: new V3(), camSmooth: new V3(), gimbalQ: new THREE.Quaternion(),
+    staticT: 0, lessonStatus: null, lessonDone: false,
+    // statistics: cumulative since load (never reset), plus per-attempt clock
+    odo: 0, air: 0, airborne: false, airT: 0, gndT: 0, attemptT: 0, attemptOn: false,
+    // flight recording of the current attempt, the ghost of the best run, replay playback
+    recorder: new window.QReplay.Recorder(), ghost: null, replay: null,
+  };
+  window.__sim = state; // debugging handle
+  const audio = new window.QAudio.SimAudio();
+  window.addEventListener('pagehide', () => audio.dispose());
+  resize();
+
+  function handle(m) {
+    switch (m.t) {
+      case 'load': load(m); break;
+      case 'input':
+        // clamp: one absurd value (e.g. 1e100) would otherwise turn the motor state into NaN for good
+        state.input.roll = stick(m.r, -1); state.input.pitch = stick(m.p, -1); state.input.yaw = stick(m.y, -1); state.input.throttle = stick(m.th, 0);
+        break;
+      case 'cmd': command(m.c, m); break;
+      case 'ghost': setGhost(m.rec); break;
+    }
+  }
+
+  function stick(v, lo) { v = +v; return Number.isFinite(v) ? Math.max(lo, Math.min(1, v)) : 0; }
+
+  /** Keeps only known config keys with sane values: the host is trusted, but a bad value must not
+   *  crash or poison the simulation (e.g. preset 'toString', wind 1e9, NaN rates). */
+  function sanitizeCfg(c) {
+    const out = {};
+    if (!c || typeof c !== 'object') return out;
+    const num = (v, lo, hi) => { v = +v; return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : undefined; };
+    if (typeof c.preset === 'string' && Object.prototype.hasOwnProperty.call(QDrone.PRESETS, c.preset)) out.preset = c.preset;
+    if (['beginner', 'angle', 'horizon', 'acro'].includes(c.mode)) out.mode = c.mode;
+    for (const [k, lo, hi] of [['wind', 0, 20], ['windDir', -360, 360], ['turbulence', 0, 1.5], ['camTilt', 0, 90], ['fov', 20, 150], ['maxAngle', 10, 80]]) {
+      const v = num(c[k], lo, hi); if (v !== undefined) out[k] = v;
+    }
+    if (c.rates && typeof c.rates === 'object') {
+      const r = {};
+      for (const [k, lo, hi] of [['center', 10, 1500], ['max', 10, 2000], ['expo', 0, 1], ['yawMax', 10, 2000], ['yawCenter', 10, 1500]]) {
+        const v = num(c.rates[k], lo, hi); if (v !== undefined) r[k] = v;
+      }
+      out.rates = r;
+    }
+    if (typeof c.sound === 'boolean') out.sound = c.sound;
+    return out;
+  }
+
+  const MODES = ['beginner', 'angle', 'horizon', 'acro'], VIEWS = ['fpv', 'chase', 'los'];
+
+  function command(c, m) {
+    if (c === 'dispose') { state.paused = true; audio.dispose(); return; }
+    const d = state.drone;
+    if (!d) return;
+    // a replay shows a recorded flight: the pilot's arm / mode commands don't apply to it
+    if (state.replay && (c === 'arm' || c === 'mode')) return;
+    switch (c) {
+      case 'arm': {
+        const err = d.arm(state.input);
+        send({ t: 'event', e: err ? 'armfail' : d.armed ? 'armed' : 'disarmed', msg: err || '' });
+        audio.start();
+        break;
+      }
+      case 'reset': resetDrone(); break;
+      case 'view': state.view = VIEWS.includes(m.v) ? m.v : nextView(); send({ t: 'event', e: 'view', msg: state.view }); break;
+      case 'mode':
+        if (!MODES.includes(m.v)) break;
+        d.setMode(m.v); state.cfg.mode = m.v;
+        break;
+      case 'pause': state.paused = !!m.v; if (state.paused) audio.silence(); break;
+      case 'render': state.hidden = !m.v; break;
+      case 'sound': audio.setEnabled(!!m.v); break;
+      case 'replay': replayCommand(m); break;
+    }
+  }
+
+  // ------------------------------------------------------------------ ghost & replay
+  function setGhost(rec) {
+    if (!state.loaded || state.replay) return;
+    if (state.ghost) { state.ghost.dispose(state.scene); state.ghost = null; }
+    if (!rec) return;
+    try { state.ghost = new window.QReplay.Ghost(state.scene, rec, buildDroneModel); }
+    catch (e) { console.error(e); send({ t: 'error', msg: 'Could not load the best-run ghost: ' + e.message }); }
+  }
+
+  /** {v: 'play'|'pause'|'toggle'}, {seek: seconds}, {speed: factor} */
+  function replayCommand(m) {
+    const r = state.replay;
+    if (!r) return;
+    if (m.v === 'play') { if (r.t >= r.track.duration) seekReplay(0); r.playing = true; }
+    else if (m.v === 'pause') r.playing = false;
+    else if (m.v === 'toggle') replayCommand({ v: r.playing ? 'pause' : 'play' });
+    if (Number.isFinite(m.seek)) seekReplay(m.seek);
+    if (Number.isFinite(m.speed) && m.speed > 0) r.speed = Math.min(8, m.speed);
+  }
+
+  /** Jump to time t. The lesson is re-run on the same fixed clock as in the live run, so gates,
+   *  beacons and the hunt's crates are where they were: forward from where it is, or from the start
+   *  when seeking backwards. */
+  function seekReplay(t) {
+    const r = state.replay;
+    t = Math.max(0, Math.min(r.track.duration, t));
+    if (t < r.lt || r.lt === undefined) {
+      // back to the nearest checkpoint at or before t (or the start)
+      const cps = r.cps || (r.cps = []);
+      let cp = null;
+      for (const c of cps) if (c.lt <= t + 1e-9) cp = c;
+      if (cp) { state.lesson.restore(cp.s); r.lt = cp.lt; } else { state.lesson.reset(); r.lt = 0; }
+    }
+    advanceReplayLesson(t);
+    r.t = t;
+    applyReplayPose(t);
+    state.camSmooth.set(0, 0, 0);
+  }
+
+  function advanceReplayLesson(t) {
+    const r = state.replay, d = state.drone;
+    while (r.lt + LESSON_DT <= t + 1e-9) {
+      r.lt += LESSON_DT;
+      applyReplayPose(r.lt);
+      // objectives light up as in the original run; results are not reported, and a respawn needs
+      // nothing: the recording already has the drone back on the pad
+      state.lesson.tick(LESSON_DT, d);
+      // checkpoints every 10 s, so seeking back re-runs at most 10 s of the lesson
+      if (state.lesson.snapshot) {
+        const cps = r.cps || (r.cps = []), last = cps.length ? cps[cps.length - 1].lt : 0;
+        if (r.lt - last >= CHECKPOINT_S - 1e-9) cps.push({ lt: r.lt, s: state.lesson.snapshot() });
+      }
+    }
+  }
+
+  function applyReplayPose(t) {
+    const r = state.replay, d = state.drone, s = r.track.sample(t, r.s);
+    d.pos.copy(s.pos); d.q.copy(s.q); d.vel.copy(s.vel);
+    for (let i = 0; i < 4; i++) d.motor[i] = s.mot[i];
+    d.agl = d.pos.y - state.world.terrain.heightAt(d.pos.x, d.pos.z);
+    d.onGround = d.agl < 0.12 && Math.abs(d.vel.y) < 0.3;
+    d.armed = t < r.track.duration || d.motor.some((v) => v > 0.06);
+    d.crashed = false;
+    state.input.roll = s.inp[0]; state.input.pitch = s.inp[1]; state.input.yaw = s.inp[2]; state.input.throttle = s.inp[3];
+    state.attemptT = t;
+  }
+
+  function replayStep(dt) {
+    const r = state.replay;
+    if (r.playing) {
+      const step = dt * r.speed;
+      r.t = Math.min(r.track.duration, r.t + step);
+      advanceReplayLesson(r.t);
+      applyReplayPose(r.t);
+      if (r.t >= r.track.duration) r.playing = false;
+    }
+  }
+
+  function nextView() { return state.view === 'fpv' ? 'chase' : state.view === 'chase' ? 'los' : 'fpv'; }
+
+  function applyConfig() {
+    const d = state.drone, cfg = state.cfg;
+    const mode = d.mode;
+    d.configure(cfg);
+    if (!cfg.mode) d.mode = mode;
+    camera.fov = cfg.fov || QDrone.presetFov(d.p, camera.aspect);
+    camera.updateProjectionMatrix();
+    audio.setEnabled(cfg.sound !== false);
+  }
+
+  function resetDrone() {
+    const d = state.drone, s = state.lesson.spawn;
+    d.reset(new V3(s.x, 0, s.z), s.yaw);
+    state.lesson.reset(); state.lacc = 0;
+    state.lessonDone = false; state.lessonFailedSent = false;
+    state.camSmooth.set(0, 0, 0);
+    state.airborne = false; state.airT = 0; state.gndT = 0; state.attemptT = 0; state.attemptOn = false;
+    state.recorder.reset();
+    if (state.replay) seekReplay(0);
+    send({ t: 'event', e: 'reset' });
+  }
+
+  /** Next drone on the H pad, keeping the lesson's progress, the attempt clock and the recording. */
+  function respawnDrone() {
+    const d = state.drone, s = state.lesson.spawn;
+    d.reset(new V3(s.x, 0, s.z), s.yaw);
+    state.camSmooth.set(0, 0, 0);
+    state.airborne = false; state.airT = 0; state.gndT = 0;
+    send({ t: 'event', e: 'respawn' });
+  }
+
+  const EVENT_MSG = { failsafe: 'Signal lost! Failsafe', autodisarm: 'Landed: motors disarmed', disarmed: 'Disarmed' };
+
+  function load(m) {
+    // One world per page: a duplicate 'load' would build a second scene and leak the first.
+    if (state.loading || state.loaded) { console.warn('sim: ignoring duplicate load'); return; }
+    state.loading = true;
+    state.quality = m.quality || 'high';
+    state.cfg = sanitizeCfg(m.cfg);
+    try {
+      makeRenderer(state.quality);
+    } catch (e) {
+      // no WebGL (disabled, blocklisted GPU, out of GPU memory): say so instead of letting the
+      // app wait for its load timeout
+      console.error(e);
+      state.loading = false;
+      send({ t: 'error', msg: '3D graphics (WebGL) could not be started on this device. Close other apps or restart the device, then try again.' });
+      return;
+    }
+    perfInit(m.perf);
+    resize();
+    renderer.shadowMap.enabled = state.quality !== 'low';
+    send({ t: 'loading', msg: 'Generating terrain…' });
+    const tLoad = performance.now();
+    // Built in steps with a pause between them, so the app can show each step on a progress
+    // bar (one blocking build left the loading screen frozen for seconds on a slow tablet).
+    const progress = (msg, p) => send({ t: 'loading', msg, p: Math.round(p * 1000) / 1000 });
+    const yieldUi = () => new Promise((r) => setTimeout(r, 16));
+    (async () => {
+      try {
+        await yieldUi();
+        const scene = new THREE.Scene();
+        const world = new World(scene, { map: m.map || 'hills', quality: state.quality });
+        const lesson = createLesson(m.lesson || 'free');
+        // the world steps take ~70 % of the load, shaders and the minimap the rest
+        const steps = world.buildSteps(lesson);
+        const total = steps.reduce((a, st) => a + st.weight, 0);
+        let done = 0;
+        for (const st of steps) {
+          progress(st.label, 0.7 * done / total);
+          await yieldUi();
+          st.run();
+          done += st.weight;
+        }
+        lesson.build(world);
+        const drone = new Drone(world, state.cfg);
+        drone.onCrash = (reason) => send({ t: 'event', e: 'crash', msg: reason });
+        drone.onEvent = (e) => send({ t: 'event', e, msg: EVENT_MSG[e] || '' });
+        const model = buildDroneModel(state.cfg.preset || 'fpv');
+        scene.add(model);
+        Object.assign(state, { scene, world, drone, model, lesson, view: m.view || 'fpv' });
+        applyConfig();
+        resetDrone();
+        if (m.replay) {
+          const track = new window.QReplay.Track(m.replay);
+          if (!track.n) throw new Error('The recording is empty');
+          state.replay = { track, t: 0, speed: 1, playing: false, s: window.QReplay.makeSample() };
+          seekReplay(0);
+        }
+        progress('Preparing graphics…', 0.72);
+        await yieldUi();
+        let tc = performance.now();
+        renderer.compile(scene, camera);
+        const tCompile = performance.now() - tc;
+        // minimap: rendered while the loading screen is still up, so it doesn't stall the first
+        // flying frames (it used to be drawn right after 'loaded')
+        progress('Drawing the map…', 0.85);
+        await yieldUi();
+        tc = performance.now();
+        try {
+          const px = state.quality === 'low' ? 512 : 768;
+          send({ t: 'minimap', img: window.QMinimap.renderMinimap(world, px), size: world.terrain.size, range: drone.radioRange });
+        } catch (e) { console.error(e); }
+        const T = world.timings;
+        perf.load = `heights ${T.heights} terrain ${T.terrain} trees ${T.trees} shaders ${Math.round(tCompile)} ` +
+          `minimap ${Math.round(performance.now() - tc)}  total ${Math.round(performance.now() - tLoad)}  (page ${Math.round(tLoad)})`;
+        console.log('loaded in', Math.round(performance.now() - tLoad), 'ms', JSON.stringify(T));
+        state.loaded = true;
+        progress('Ready', 1);
+        send({ t: 'loaded', map: world.def.name, trees: world.treeCount });
+      } catch (e) {
+        console.error(e);
+        send({ t: 'error', msg: String(e && e.stack || e) });
+      } finally {
+        state.loading = false;
+      }
+    })();
+  }
+
+  // ------------------------------------------------------------------ camera
+  const tmpQ = new THREE.Quaternion(), tmpQ2 = new THREE.Quaternion(), tmpV = new V3(), tmpV2 = new V3(), tmpE = new THREE.Euler();
+  const X_AXIS = new V3(1, 0, 0);
+  function updateCamera(dt) {
+    const d = state.drone, p = d.p;
+    const fpv = state.view === 'fpv';
+    state.model.visible = !fpv;
+    if (fpv) {
+      const sc = p.arm / 0.08;
+      tmpV.set(0, 0.02 * sc, -0.07 * sc).applyQuaternion(d.q);
+      camera.position.copy(d.pos).add(tmpV);
+      const tilt = (state.cfg.camTilt != null ? state.cfg.camTilt : p.camTilt) * DEG;
+      if (p.gimbal) {
+        // 3-axis gimbal: keep horizon level, follow yaw smoothly. The camera tilt setting is the
+        // gimbal's downward pitch here (an FPV camera tilts up instead, see below).
+        tmpE.setFromQuaternion(d.q, 'YXZ');
+        tmpQ.setFromEuler(tmpE.set(-tilt, tmpE.y, 0, 'YXZ'));
+        state.gimbalQ.slerp(tmpQ, Math.min(1, dt * 12));
+        camera.quaternion.copy(state.gimbalQ);
+      } else {
+        tmpQ.setFromAxisAngle(X_AXIS, tilt);
+        camera.quaternion.copy(d.q).multiply(tmpQ);
+        // frame vibration + propwash shake
+        const vib = (d.thrBase * 0.0015 + (d.vrs || 0) * 0.02) * (d.armed ? 1 : 0);
+        if (vib > 0) {
+          tmpE.set((Math.random() - 0.5) * vib, (Math.random() - 0.5) * vib, (Math.random() - 0.5) * vib);
+          camera.quaternion.multiply(tmpQ2.setFromEuler(tmpE));
+        }
+      }
+      camera.fov = state.cfg.fov || QDrone.presetFov(p, camera.aspect);
+    } else if (state.view === 'chase') {
+      tmpE.setFromQuaternion(d.q, 'YXZ');
+      const yaw = tmpE.y;
+      const dist = 0.9 + p.arm * 8;
+      tmpV.set(Math.sin(yaw) * dist, 0.3 + p.arm * 2.5, Math.cos(yaw) * dist).add(d.pos);
+      const g = d.world.terrain.heightAt(tmpV.x, tmpV.z) + 0.3;
+      if (tmpV.y < g) tmpV.y = g;
+      if (state.camSmooth.lengthSq() === 0) state.camSmooth.copy(tmpV);
+      state.camSmooth.lerp(tmpV, Math.min(1, dt * 6));
+      camera.position.copy(state.camSmooth);
+      camera.lookAt(tmpV2.copy(d.pos).add(tmpV.set(0, 0.15, 0)));
+      camera.fov = 75;
+    } else {
+      // line of sight: pilot standing behind the launch pad
+      const h = d.home;
+      camera.position.set(h.x, d.world.terrain.heightAt(h.x, h.z + 6) + 1.7, h.z + 6);
+      camera.lookAt(d.pos);
+      const dist = camera.position.distanceTo(d.pos);
+      camera.fov = Math.max(25, Math.min(60, 60 - (dist - 20) * 0.25));
+    }
+    camera.updateProjectionMatrix();
+  }
+
+  function updateModel() {
+    const d = state.drone, m = state.model;
+    m.position.copy(d.pos); m.quaternion.copy(d.q);
+    window.QReplay.animateProps(m, d.motor);
+    if (state.ghost) state.ghost.update(state.attemptT);
+  }
+
+  // ------------------------------------------------------------------ statistics
+  // Takeoff/landing use debounced ground contact so bounces don't count as extra flights.
+  function updateStats(dt, d) {
+    // the lesson clock restarts with the attempt clock, so a replay ticks the lesson at the same times
+    if (d.armed && !state.attemptOn && !state.lessonDone && !d.crashed) { state.attemptOn = true; state.lacc = 0; }
+    if (state.attemptOn) state.attemptT += dt;
+    if (d.crashed) state.attemptOn = false;
+    const flying = !d.onGround && !d.crashed;
+    if (flying) {
+      state.gndT = 0;
+      state.airT += dt;
+      state.odo += d.vel.length() * dt;
+      state.air += dt;
+      if (!state.airborne && state.airT > 0.3 && d.agl > 0.2) { state.airborne = true; send({ t: 'event', e: 'takeoff' }); }
+    } else {
+      state.airT = 0;
+      state.gndT += dt;
+      if (state.airborne && (d.crashed || state.gndT > 0.5)) {
+        state.airborne = false;
+        if (!d.crashed) send({ t: 'event', e: 'landed' });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ loop
+  const H = 1 / 500;
+  const LESSON_DT = 1 / 60;        // lesson clock (live and replay)
+  /** Dynamic resolution: below 40 FPS for ~2 s, render at 80 % of the resolution (down to 50 %);
+   *  still slow at the floor, shadows go off. Called twice a second with the measured FPS. Only
+   *  ever lowers, so it can't oscillate; a new flight starts again from full resolution. */
+  function adaptQuality(fps) {
+    if (state.paused || state.hidden) { state.slowT = 0; return; }
+    state.adaptT += 0.5;
+    if (state.adaptT < 3) return; // let the first frames (shader compile, uploads) pass
+    state.slowT = fps < 40 ? state.slowT + 0.5 : 0;
+    if (state.slowT < 2) return;
+    state.slowT = 0;
+    if (state.resScale > 0.55) { state.resScale = Math.max(0.5, state.resScale * 0.8); resize(); }
+    else if (renderer.shadowMap.enabled) { renderer.shadowMap.enabled = false; state.scene.traverse((o) => { if (o.material) [].concat(o.material).forEach((mm) => { mm.needsUpdate = true; }); }); }
+  }
+
+  // ------------------------------------------------------------------ performance readout
+  // Settings > Show performance stats (or ?perf=1): CPU ms per frame for physics, scene update and
+  // render submission, draw calls, triangles, render scale and the GPU / WebGL renderer, to tell a
+  // slow device's bottleneck apart (GPU, CPU, or a software-rendering WebView).
+  const perf = { on: false, el: null, phys: 0, upd: 0, draw: 0, n: 0, t: 0, gpu: '', load: '' };
+  function perfInit(on) {
+    perf.on = !!on;
+    if (!perf.on || perf.el) return;
+    perf.el = document.createElement('div');
+    perf.el.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:10;font:11px/1.35 monospace;color:#fff;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:4px;pointer-events:none;white-space:pre';
+    document.body.appendChild(perf.el);
+    try {
+      const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+      perf.gpu = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)).slice(0, 60);
+    } catch (e) { perf.gpu = '?'; }
+  }
+  function perfFrame(now, phys, upd, draw) {
+    perf.phys += phys; perf.upd += upd; perf.draw += draw; perf.n++;
+    if (now - perf.t < 500) return;
+    const k = 1 / Math.max(1, perf.n), r = renderer.info.render;
+    perf.el.textContent = `${Math.round(state.fps)} FPS  ${(1000 / Math.max(1, state.fps)).toFixed(1)} ms/frame  ${renderer.getPixelRatio().toFixed(2)}x ${window.innerWidth}x${window.innerHeight}
+` +
+      `CPU ms  phys ${(perf.phys * k).toFixed(1)}  update ${(perf.upd * k).toFixed(1)}  render ${(perf.draw * k).toFixed(1)}
+` +
+      `${r.calls} draws  ${Math.round(r.triangles / 1000)}k tris  shadows ${renderer.shadowMap.enabled ? 'on' : 'off'}  ${state.quality}
+${perf.gpu}` +
+      (perf.load ? `
+load ms  ${perf.load}` : '');
+    perf.phys = perf.upd = perf.draw = 0; perf.n = 0; perf.t = now;
+  }
+
+  const CHECKPOINT_S = 10;         // replay: lesson state saved this often (s)
+  function frame(now) {
+    requestAnimationFrame(frame);
+    let dt = (now - state.last) / 1000; state.last = now;
+    if (dt > 0.1) dt = 0.1;
+    if (!state.loaded || (state.hidden && state.paused)) return; // covered by another screen
+    const d = state.drone;
+    state.fpsAcc += dt; state.fpsN++;
+    if (state.fpsAcc > 0.5) { state.fps = state.fpsN / state.fpsAcc; state.fpsAcc = 0; state.fpsN = 0; adaptQuality(state.fps); }
+
+    const tP0 = performance.now();
+    if (state.replay) {
+      if (!state.paused) replayStep(dt);
+    } else if (!state.paused) {
+      state.acc += dt;
+      let n = 0;
+      while (state.acc >= H && n < 60) { d.step(H, state.input); state.acc -= H; n++; }
+      if (n >= 60) state.acc = 0;
+      updateStats(dt, d);
+      if (state.attemptOn) state.recorder.sample(state.attemptT, d, state.input);
+
+      // lessons tick on a fixed clock (not the frame time), so a replay re-runs them identically
+      // (the target hunt's crates are seeded and integrated per tick)
+      let st = null;
+      state.lacc += dt;
+      for (let k = 0; state.lacc >= LESSON_DT && k < 30; k++) {
+        state.lacc -= LESSON_DT;
+        const s1 = state.lesson.tick(LESSON_DT, d);
+        // lessons with several sorties (target hunt) put a fresh drone back on the pad themselves
+        if (s1 && s1.respawn) {
+          // sample the hit / loss pose and the fresh drone on the pad (same time stamp: the replay
+          // jumps instead of flying between them), so a replay reproduces the hit exactly
+          if (state.attemptOn) state.recorder.finish(state.attemptT, d, state.input);
+          respawnDrone();
+          if (state.attemptOn) state.recorder.finish(state.attemptT + 0.001, d, state.input);
+        }
+        if (s1) st = s1;
+        if (s1 && (s1.done || s1.failed)) break;
+      }
+      if (state.lacc > LESSON_DT) state.lacc = 0;
+      if (st && !state.lessonDone) {
+        if (st.done) {
+          state.lessonDone = true; state.attemptOn = false;
+          // the recording goes first, so the host can keep it if this run is a new best
+          state.recorder.finish(state.attemptT, d, state.input);
+          send(Object.assign({ t: 'rec', lesson: state.lesson.id, preset: state.cfg.preset || 'fpv' }, state.recorder.toJSON()));
+          send({ t: 'lesson', text: st.text, progress: 1, done: true, score: st.score, time: +state.attemptT.toFixed(2) });
+        }
+        else if (st.failed) {
+          // once per crash: the status cannot change until the pilot resets
+          if (!state.lessonFailedSent) { state.lessonFailedSent = true; send({ t: 'lesson', text: st.text, progress: st.progress, failed: true }); }
+        }
+        else if (now - state.lessonT > 150) { state.lessonT = now; send({ t: 'lesson', text: st.text, progress: st.progress }); }
+      }
+    }
+
+    const tU0 = performance.now();
+    updateCamera(dt);
+    updateModel();
+    state.world.update(state.paused ? 0 : dt, camera.position, d.pos);
+
+    // video link degradation (FPV only)
+    let noise = 0;
+    if (state.view === 'fpv') {
+      noise = Math.pow(1 - d.rssi, 1.6) * 0.95;
+      if (d.crashed) { state.staticT += dt; noise = Math.max(noise, Math.max(0, 0.7 - state.staticT * 0.5)); } else state.staticT = 0;
+    }
+    overlayMat.uniforms.amount.value = noise;
+    overlayMat.uniforms.time.value = now / 1000;
+
+    const tR0 = performance.now();
+    renderer.clear();
+    renderer.render(state.scene, camera);
+    if (perf.on) perfFrame(now, tU0 - tP0, tR0 - tU0, performance.now() - tR0);
+    if (noise > 0.01) renderer.render(overlayScene, overlayCam);
+
+    // audio
+    if (state.replay && !state.replay.playing) audio.silence();
+    else if (!state.paused) {
+      const air = d.vel.distanceTo(d.wind);
+      audio.update(d, camera.position.distanceTo(d.pos), air, state.view === 'fpv');
+    }
+
+    // telemetry ~25 Hz
+    if (now - state.telemT > 40) {
+      state.telemT = now;
+      tmpE.setFromQuaternion(d.q, 'YXZ');
+      const hs = Math.hypot(d.vel.x, d.vel.z);
+      send({
+        t: 'telem',
+        alt: +d.agl.toFixed(2), msl: +d.pos.y.toFixed(1), spd: +d.vel.length().toFixed(2), hs: +hs.toFixed(2), vs: +d.vel.y.toFixed(2),
+        volt: +d.voltage.toFixed(2), cell: +(d.voltage / d.p.cells).toFixed(2), cellF: +(d.vFilt / d.p.cells).toFixed(2), pct: Math.round(d.soc * 100), amp: +d.current.toFixed(1), mah: Math.round(d.mah),
+        thr: +d.thrBase.toFixed(3), armed: d.armed, mode: d.mode, dist: Math.round(Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z)),
+        rssi: +d.rssi.toFixed(2), ft: +d.flightTime.toFixed(1), hdg: Math.round(d.heading), pitch: Math.round(tmpE.x / DEG), roll: Math.round(-tmpE.z / DEG),
+        crashed: d.crashed, reason: d.crashReason, view: state.view, fps: Math.round(state.fps), res: +(renderer.getPixelRatio()).toFixed(2), sh: renderer.shadowMap.enabled, fs: d.failsafe, vrs: +(d.vrs || 0).toFixed(2),
+        wind: +d.wind.length().toFixed(1), ground: d.onGround,
+        mot: d.motor.map(v => +v.toFixed(3)), // actual motor speeds 0..1, Betaflight order M1..M4
+        rp: state.replay ? [+state.replay.t.toFixed(2), +state.replay.track.duration.toFixed(2), state.replay.playing ? 1 : 0, state.replay.speed] : undefined,
+        in: state.replay ? [state.input.roll, state.input.pitch, state.input.yaw, state.input.throttle].map(v => +v.toFixed(3)) : undefined,
+        odo: +state.odo.toFixed(2), air: +state.air.toFixed(2), at: +state.attemptT.toFixed(1),
+        x: +d.pos.x.toFixed(1), z: +d.pos.z.toFixed(1), hx: +d.home.x.toFixed(1), hz: +d.home.z.toFixed(1),
+        mk: state.lesson.markers().map(m => [Math.round(m[0]), Math.round(m[1]), m[2]]),
+      });
+    }
+  }
+  requestAnimationFrame(frame);
+
+  // ------------------------------------------------------------------ standalone debug mode
+  if (!embedded) {
+    const params = new URLSearchParams(location.search);
+    const keys = new Set();
+    window.addEventListener('keydown', (e) => {
+      keys.add(e.code);
+      if (e.code === 'Space') command('arm');
+      if (e.code === 'KeyR') command('reset');
+      if (e.code === 'KeyC') command('view', {});
+      if (e.code === 'KeyM') { const ms = ['beginner', 'angle', 'horizon', 'acro']; command('mode', { v: ms[(ms.indexOf(state.drone.mode) + 1) % 4] }); console.log('mode', state.drone.mode); }
+    });
+    window.addEventListener('keyup', (e) => keys.delete(e.code));
+    let thr = 0;
+    setInterval(() => {
+      if (!state.drone) return;
+      const beginner = state.drone.mode === 'beginner';
+      const ax = (a, b) => (keys.has(a) ? 1 : 0) - (keys.has(b) ? 1 : 0);
+      if (beginner) thr = 0.5 + 0.5 * ax('KeyW', 'KeyS');
+      else thr = Math.max(0, Math.min(1, thr + ax('KeyW', 'KeyS') * 0.016));
+      state.input.throttle = thr;
+      state.input.yaw = ax('KeyD', 'KeyA');
+      state.input.pitch = ax('ArrowUp', 'ArrowDown');
+      state.input.roll = ax('ArrowRight', 'ArrowLeft');
+    }, 16);
+    load({ map: params.get('map') || 'hills', lesson: params.get('lesson') || 'free', quality: params.get('q') || 'high', perf: params.get('perf') === '1',
+      cfg: { preset: params.get('preset') || 'fpv', mode: params.get('mode') || 'angle', wind: 3, turbulence: 0.5 }, view: params.get('view') || 'fpv' });
+  } else {
+    send({ t: 'ready' });
+  }
+})();

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quadro Flight Trainer</title>
+  <meta name="description" content="Learn to fly a drone in a realistic 3D simulator: from your first hover to acro flips.">
+  <link rel="icon" href="icon.png">
+  <style>
+    :root { color-scheme: dark; --bg: #0b1118; --bg2: #1a2736; --fg: #f2f5fa; --muted: #b0bece; --accent: #ffb020; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; text-align: center;
+      background: linear-gradient(180deg, var(--bg2), var(--bg)); color: var(--fg);
+      font: 18px/1.5 system-ui, sans-serif; padding: 16px; box-sizing: border-box; }
+    img { width: 128px; height: 128px; border-radius: 28px; }
+    h1 { margin: 12px 0 4px; font-size: 2.2rem; }
+    p { margin: 0 auto 20px; color: var(--muted); max-width: 34rem; }
+    a.play { display: inline-block; padding: 14px 32px; border-radius: 999px; background: var(--accent);
+      color: #111; font-weight: 800; font-size: 1.25rem; text-decoration: none; }
+    a.play:focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
+    ul { list-style: none; padding: 0; margin: 24px auto 0; color: var(--muted); font-size: 0.95rem; max-width: 34rem; }
+    footer { margin-top: 28px; font-size: 0.9rem; }
+    footer a { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="icon.png" alt="">
+    <h1>Quadro Flight Trainer</h1>
+    <p>Learn to fly a drone in a realistic 3D simulator: eleven lessons from your first hover to acro
+      flips, with camera drones, cinewhoops and racing quads.</p>
+    <a class="play" href="play/">▶ Fly in the browser</a>
+    <ul>
+      <li>Controls: the keyboard (help inside the app), or touch sticks on a phone or tablet.</li>
+      <li>Needs WebGL. Runs best in Chrome or Edge; set Graphics to Low in Settings on slower devices.</li>
+    </ul>
+    <footer><a href="privacy.html">Privacy policy</a></footer>
+  </main>
+</body>
+</html>

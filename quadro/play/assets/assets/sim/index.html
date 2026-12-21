@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Quadro Sim View</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; touch-action: none; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <script>
+    // Load the simulator scripts in order, tagged with the build's asset version (?v=...) so a new
+    // release never runs against stale cached JS. Standalone debugging works without ?v.
+    (function () {
+      var v = new URLSearchParams(location.search).get('v');
+      var files = ['three.min.js', 'noise.js', 'terrain.js', 'world.js', 'drone.js', 'lessons.js', 'replay.js', 'audio.js', 'minimap.js', 'main.js'];
+      for (var i = 0; i < files.length; i++) {
+        document.write('<script src="' + files[i] + (v ? '?v=' + encodeURIComponent(v) : '') + '"><\/script>');
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -18,3 +18,7 @@ Public pages, published from a private repository:
 - [Breezy privacy policy](https://savchuksergey.github.io/breezy/privacy.html)
 
 `breezy/` is replaced on every deploy; don't edit it here.
+- [Quadro Flight Trainer](https://savchuksergey.github.io/quadro/) (fly it in the browser)
+- [Quadro Flight Trainer privacy policy](https://savchuksergey.github.io/quadro/privacy.html)
+
+`quadro/` is replaced on every deploy; don't edit it here.
