@@ -27,6 +27,7 @@
       }
       this.perm = new Uint8Array(512);
       for (let i = 0; i < 512; i++) this.perm[i] = p[i & 255];
+      this.maxOct = Infinity;
     }
 
     // Returns value in roughly [-1, 1].
@@ -51,25 +52,35 @@
       return 70 * n;
     }
 
+    // [maxOct] caps the octaves of fbm / ridged (the coarse far terrain sets it so that detail
+    // finer than its vertex spacing doesn't alias into stripes); the missing octaves count as 0,
+    // so the large-scale shape stays the same.
     fbm(x, y, oct = 5, lac = 2.0, gain = 0.5) {
       let a = 1, f = 1, sum = 0, norm = 0;
+      const used = Math.min(oct, this.maxOct);
       for (let o = 0; o < oct; o++) {
-        sum += a * this.n2(x * f + o * 17.3, y * f - o * 9.1);
+        if (o < used) sum += a * this.n2(x * f + o * 17.3, y * f - o * 9.1);
         norm += a; a *= gain; f *= lac;
       }
       return sum / norm;
     }
 
-    // Ridged multifractal in [0,1]; sharp crests like mountain ridges.
+    // Ridged multifractal in [0,1]; sharp crests like mountain ridges. Each octave is rotated
+    // (by about 37 degrees more than the last): without it the crease lines of every octave
+    // follow the same simplex lattice directions and whole ranges line up in diagonal stripes.
     ridged(x, y, oct = 5, lac = 2.0, gain = 0.5) {
-      let a = 1, f = 1, sum = 0, norm = 0, prev = 1;
+      let a = 1, f = 1, sum = 0, norm = 0, prev = 1, px = x, py = y;
+      const used = Math.min(oct, this.maxOct);
       for (let o = 0; o < oct; o++) {
-        let n = 1 - Math.abs(this.n2(x * f + o * 31.7, y * f + o * 7.7));
-        n *= n;
-        sum += n * a * prev;
+        if (o < used) {
+          let n = 1 - Math.abs(this.n2(px * f + o * 31.7, py * f + o * 7.7));
+          n *= n;
+          sum += n * a * prev;
+          prev = Math.min(1, n * 1.6);
+        }
         norm += a;
-        prev = Math.min(1, n * 1.6);
         a *= gain; f *= lac;
+        const rx = 0.8 * px - 0.6 * py; py = 0.6 * px + 0.8 * py; px = rx;
       }
       return sum / norm;
     }

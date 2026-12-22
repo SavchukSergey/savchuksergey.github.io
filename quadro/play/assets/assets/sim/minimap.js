@@ -3,8 +3,14 @@
   'use strict';
 
   // Returns a JPEG data URL. Pixel (u, v) covers world x = -half + u*mpp, z = -half + v*mpp (north = -z = up).
-  function renderMinimap(world, px) {
-    const t = world.terrain, def = t.def, N = t.N;
+  function renderMinimap(world, px) { return window.QTerrain.drain(renderMinimapSteps(world, px)); }
+
+  /** The minimap as a PNG data URL, drawn in slices of rows (a generator returning it).
+   *  Water level and ground colour change slowly across the map: they are worked out on a grid at
+   *  half the resolution and interpolated (the terrain's colour and river functions were 90 % of
+   *  the time), while heights, shading and contour lines stay per pixel. */
+  function* renderMinimapSteps(world, px) {
+    const t = world.terrain;
     const size = t.size, half = t.half, mpp = size / px;
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = px;
@@ -13,27 +19,51 @@
 
     // heights at pixel centres (+1 border for normals)
     const n = px + 2, H = new Float32Array(n * n);
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) H[j * n + i] = t.heightAt(-half + (i - 0.5) * mpp, -half + (j - 0.5) * mpp);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) H[j * n + i] = t.heightAt(-half + (i - 0.5) * mpp, -half + (j - 0.5) * mpp);
+      if (j % 128 === 127) yield;
+    }
 
+    // water level and ground colour (with its steepness tint) on the coarse grid
+    const cs = 2, cn = Math.ceil(px / cs) + 1, cm = mpp * cs;
+    const WL = new Float32Array(cn * cn), C = new Float32Array(cn * cn * 3);
     const col = [0, 0, 0];
+    for (let j = 0; j < cn; j++) {
+      for (let i = 0; i < cn; i++) {
+        const x = -half + (i + 0.25) * cm, z = -half + (j + 0.25) * cm;
+        const k = j * cn + i, hh = t.heightAt(x, z);
+        WL[k] = t.waterAt(x, z);
+        const e = cm * 0.5;
+        const sx = (t.heightAt(x + e, z) - t.heightAt(x - e, z)) / (2 * e), sz = (t.heightAt(x, z + e) - t.heightAt(x, z - e)) / (2 * e);
+        t.colorAt(x, z, hh, 1 - 1 / Math.hypot(sx, 1, sz), col);
+        C[k * 3] = col[0]; C[k * 3 + 1] = col[1]; C[k * 3 + 2] = col[2];
+      }
+      if (j % 32 === 31) yield;
+    }
+    const lerp2 = (A, stride, o, fu, fv, i0, j0) => {
+      const a = (j0 * cn + i0) * stride + o, b = a + stride, c = a + cn * stride, e = c + stride;
+      return (A[a] * (1 - fu) + A[b] * fu) * (1 - fv) + (A[c] * (1 - fu) + A[e] * fu) * fv;
+    };
+
     const lx = -0.6, ly = 0.65, lz = -0.45; // light from the north-west
     const ll = Math.hypot(lx, ly, lz);
     const toS = (c) => Math.round(255 * Math.pow(Math.max(0, Math.min(1, c)), 1 / 2.2));
     for (let v = 0; v < px; v++) {
+      const gv = (v + 0.5) / cs - 0.25, j0 = Math.min(cn - 2, Math.max(0, Math.floor(gv))), fv = Math.min(1, Math.max(0, gv - j0));
       for (let u = 0; u < px; u++) {
         const k = (v + 1) * n + (u + 1);
         const h = H[k];
-        const x = -half + (u + 0.5) * mpp, z = -half + (v + 0.5) * mpp;
         let nx = -(H[k + 1] - H[k - 1]) / (2 * mpp), nz = -(H[k + n] - H[k - n]) / (2 * mpp), ny = 1;
         const nl = Math.hypot(nx, ny, nz); nx /= nl; ny /= nl; nz /= nl;
+        const gu = (u + 0.5) / cs - 0.25, i0 = Math.min(cn - 2, Math.max(0, Math.floor(gu))), fu = Math.min(1, Math.max(0, gu - i0));
         let r, gg, b;
-        if (h < t.water) {
-          const depth = Math.min(1, (t.water - h) / 12);
+        const wl = lerp2(WL, 1, 0, fu, fv, i0, j0);
+        if (h < wl) {
+          const depth = Math.min(1, (wl - h) / 12);
           r = 0.05 + 0.08 * (1 - depth); gg = 0.16 + 0.15 * (1 - depth); b = 0.32 + 0.2 * (1 - depth);
         } else {
-          def.color(N, x, z, h, 1 - ny, col);
           const shade = 0.45 + 0.85 * Math.max(0, (nx * lx + ny * ly + nz * lz) / ll);
-          r = col[0] * shade; gg = col[1] * shade; b = col[2] * shade;
+          r = lerp2(C, 3, 0, fu, fv, i0, j0) * shade; gg = lerp2(C, 3, 1, fu, fv, i0, j0) * shade; b = lerp2(C, 3, 2, fu, fv, i0, j0) * shade;
           // contour lines every 20 m
           const c0 = Math.floor(h / 20);
           if (c0 !== Math.floor(H[k + 1] / 20) || c0 !== Math.floor(H[k + n] / 20)) { r *= 0.72; gg *= 0.72; b *= 0.72; }
@@ -41,6 +71,7 @@
         const o = (v * px + u) * 4;
         d[o] = toS(r); d[o + 1] = toS(gg); d[o + 2] = toS(b); d[o + 3] = 255;
       }
+      if (v % 64 === 63) yield;
     }
     g.putImageData(img, 0, 0);
 
@@ -68,5 +99,5 @@
     return canvas.toDataURL('image/jpeg', 0.85);
   }
 
-  window.QMinimap = { renderMinimap };
+  window.QMinimap = { renderMinimap, renderMinimapSteps };
 })();

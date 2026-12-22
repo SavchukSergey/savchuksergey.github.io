@@ -112,6 +112,31 @@
   };
 
   /** Flat, horizontal landing-pad disc (not added to the scene). */
+  /** Water surface of a river that runs above the map's water level: a strip along its centre
+   *  line at its own (falling) surface height, as wide as the channel plus part of the bank slope
+   *  (its edges go under the banks). It ends where the river reaches the lake, whose plane takes
+   *  over (a strip overlapping the plane would flicker against it). */
+  function riverRibbon(r, water) {
+    const X = r.x, Z = r.z, S = r.s, hw = r.ribbonHalfWidth();
+    let n = X.length;
+    for (let i = 0; i < X.length; i++) if (S[i] <= water + 0.1) { n = i + 1; break; }
+    const pos = new Float32Array(n * 6), nor = new Float32Array(n * 6), idx = [];
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, i - 1), b = Math.min(X.length - 1, i + 1);
+      const tx = X[b] - X[a], tz = Z[b] - Z[a], tl = Math.hypot(tx, tz) || 1;
+      const nx = -tz / tl * hw, nz = tx / tl * hw, y = Math.max(S[i], water + 0.1);
+      pos.set([X[i] + nx, y, Z[i] + nz, X[i] - nx, y, Z[i] - nz], i * 6);
+      nor.set([0, 1, 0, 0, 1, 0], i * 6);
+      if (i) { const k = (i - 1) * 2; idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3); } // facing up
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    g.setIndex(idx);
+    g.computeBoundingSphere();
+    return g;
+  }
+
   function padMesh(color, radius) {
     const pad = new THREE.Mesh(new THREE.CircleGeometry(radius || 2.2, 48),
       new THREE.MeshStandardMaterial({ map: makePadTexture(color), roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
@@ -171,7 +196,7 @@
     }
 
     build(lesson) {
-      for (const s of this.buildSteps(lesson)) s.run();
+      for (const s of this.buildSteps(lesson)) { const it = s.run(); if (it) window.QTerrain.drain(it); }
     }
 
     /** The build as separate steps, so the loader can yield between them and report progress:
@@ -179,8 +204,13 @@
      *  (ms per key) end up in this.timings for the performance readout. */
     buildSteps(lesson) {
       const T = this.timings = {};
+      // run(): does the step, or (for the long ones, generator functions) returns an iterator the
+      // loader drives in slices; T[key] counts only the time spent working
       const step = (key, label, weight, fn) => ({ key, label, weight, run: () => {
-        const t = performance.now(); fn(); T[key] = Math.round(performance.now() - t);
+        let spent = 0;
+        const timed = (f) => { const t = performance.now(); try { return f(); } finally { spent += performance.now() - t; T[key] = Math.round(spent); } };
+        const r = timed(fn);
+        return r && typeof r.next === 'function' ? { next: () => timed(() => r.next()) } : null;
       } });
       return [
         step('setup', 'Placing buildings…', 1, () => {
@@ -190,8 +220,8 @@
           this.buildingSites = this._chooseBuildingSites(this.def.buildings || 0);
           if (lesson && lesson.prepare) lesson.prepare(this);
         }),
-        step('heights', 'Generating terrain…', 25, () => this.terrain.generateHeights()),
-        step('terrain', 'Building the landscape…', 20, () => { this._setupAtmosphere(); this._setupTerrain(); }),
+        step('heights', 'Generating terrain…', 25, () => this.terrain.generateHeightsSteps()),
+        step('terrain', 'Building the landscape…', 20, () => { this._setupAtmosphere(); return this._setupTerrain(); }),
         step('objects', 'Adding water and buildings…', 3, () => {
           this._setupWater(); this._setupBuildings();
           if (this.def.structures) window.QStructures.build(this, this.def.structures);
@@ -321,7 +351,7 @@
     }
 
     // --------------------------------------------------------------- terrain
-    _setupTerrain() {
+    *_setupTerrain() {
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 });
       mat.onBeforeCompile = (sh) => {
         sh.vertexShader = sh.vertexShader
@@ -343,13 +373,14 @@
               diffuseColor.rgb *= 1.0 + d;
             }`);
       };
-      const [inner, far] = this.terrain.buildMeshes(mat);
+      const [inner, far] = yield* this.terrain.buildMeshesSteps(mat);
       this.scene.add(inner); this.scene.add(far);
     }
 
     // --------------------------------------------------------------- water
     _setupWater() {
-      if (this.terrain.water < -500) return;
+      const t = this.terrain, rivers = (t.rivers || []).filter((r) => !r.flat);
+      if (t.water < -500 && !rivers.length) return;
       const def = this.def;
       const mat = new THREE.ShaderMaterial({
         transparent: true, fog: true,
@@ -406,9 +437,12 @@
           }`,
       });
       this.waterMat = mat;
-      const water = new THREE.Mesh(new THREE.PlaneGeometry(16000, 16000, 1, 1), mat);
-      water.rotation.x = -Math.PI / 2; water.position.y = this.terrain.water;
-      this.scene.add(water);
+      if (t.water > -500) {
+        const water = new THREE.Mesh(new THREE.PlaneGeometry(16000, 16000, 1, 1), mat);
+        water.rotation.x = -Math.PI / 2; water.position.y = t.water;
+        this.scene.add(water);
+      }
+      for (const r of rivers) this.scene.add(new THREE.Mesh(riverRibbon(r, t.water), mat));
     }
 
     // --------------------------------------------------------------- buildings
@@ -420,6 +454,7 @@
         const x = Math.cos(a) * r, z = Math.sin(a) * r;
         const h = t.rawHeight(x, z);
         if (h < t.water + 2.5) continue;
+        if (t.riverDist && t.riverDist(x, z) < 50) continue; // not on a river bank or its floodplain
         const g = Math.abs(t.rawHeight(x + 8, z) - t.rawHeight(x - 8, z)) + Math.abs(t.rawHeight(x, z + 8) - t.rawHeight(x, z - 8));
         if (g > 4) continue;
         if (sites.some(s => Math.hypot(s.x - x, s.z - z) < 40)) continue;
@@ -552,9 +587,31 @@
         this.treeGrid.get(gk).push(t);
       }
       this.treeChunks = [];
+      // Distant trees: one InstancedMesh per type per FAR_BLOCK (not per 120 m chunk: hundreds of
+      // draw calls of ~5 trees each). Each chunk owns a range of its block's instances, shown
+      // only while the chunk is in the far band (update() zeroes the range otherwise).
+      const FAR_BLOCK = 600, blocks = new Map();
+      for (const [key, arr] of byKey) {
+        const [type, ci, cj] = key.split(':');
+        const bk = type + ':' + Math.floor(+ci * chunk / FAR_BLOCK) + ':' + Math.floor(+cj * chunk / FAR_BLOCK);
+        if (!blocks.has(bk)) blocks.set(bk, { type, n: 0, chunks: [] });
+        const b = blocks.get(bk);
+        b.chunks.push(key); b.n += arr.length;
+      }
+      const farOf = new Map(); // chunk key -> { block mesh, first instance }
+      for (const b of blocks.values()) {
+        if (!farGeos[b.type]) farGeos[b.type] = TREE_FAR_GEO[b.type]();
+        const lo = new THREE.InstancedMesh(farGeos[b.type], mat, b.n);
+        lo.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        lo.userData.full = null; // the instances' own matrices (filled below)
+        let at = 0;
+        for (const k of b.chunks) { farOf.set(k, { mesh: lo, start: at }); at += byKey.get(k).length; }
+        lo.visible = false; lo.userData.shown = 0;
+        this.scene.add(lo);
+      }
       for (const [key, arr] of byKey) {
         const type = key.split(':')[0];
-        if (!geos[type]) { geos[type] = TREE_GEO[type](); farGeos[type] = TREE_FAR_GEO[type](); }
+        if (!geos[type]) geos[type] = TREE_GEO[type]();
         const im = new THREE.InstancedMesh(geos[type], mat, arr.length);
         let cx = 0, cz = 0;
         arr.forEach((t, i) => {
@@ -566,16 +623,41 @@
         });
         im.castShadow = type !== 'shrub';
         im.computeBoundingSphere();
-        // the distant version shares the per-instance matrices and colours
-        const lo = new THREE.InstancedMesh(farGeos[type], mat, arr.length);
-        lo.instanceMatrix = im.instanceMatrix; lo.instanceColor = im.instanceColor;
-        lo.computeBoundingSphere();
-        lo.visible = false;
+        // the distant version: this chunk's range in its block, same matrices and colours
+        const far = farOf.get(key), lo = far.mesh;
+        for (let i = 0; i < arr.length; i++) {
+          im.getColorAt(i, col); lo.setColorAt(far.start + i, col);
+        }
         im.userData.center = new THREE.Vector3(cx / arr.length, 0, cz / arr.length);
-        im.userData.far = lo;
-        this.scene.add(im); this.scene.add(lo);
+        im.userData.far = { mesh: lo, start: far.start, n: arr.length, on: true };
+        im.visible = false;
+        this.scene.add(im);
         this.treeChunks.push(im);
       }
+      // every block starts with all its instances hidden (zero scale); update() shows the far ones
+      const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+      for (const c of this.treeChunks) this._showFar(c, false, zero);
+      // a block's bounds: of its chunks' trees (its instances are zero while hidden)
+      const boxes = new Map(), tmp = new THREE.Box3();
+      for (const c of this.treeChunks) {
+        const b = c.userData.far.mesh;
+        if (!boxes.has(b)) boxes.set(b, new THREE.Box3());
+        boxes.get(b).union(c.boundingSphere.getBoundingBox(tmp));
+      }
+      for (const [b, box] of boxes) b.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    }
+
+    /** Shows / hides a chunk's trees in its far block (a hidden instance has zero scale). */
+    _showFar(c, on, zero) {
+      const f = c.userData.far;
+      if (f.on === on) return;
+      f.on = on;
+      const dst = f.mesh.instanceMatrix.array, src = c.instanceMatrix.array;
+      if (on) dst.set(src.subarray(0, f.n * 16), f.start * 16);
+      else for (let i = 0; i < f.n; i++) zero.toArray(dst, (f.start + i) * 16);
+      f.mesh.instanceMatrix.needsUpdate = true;
+      f.mesh.userData.shown += on ? f.n : -f.n;
+      f.mesh.visible = f.mesh.userData.shown > 0;
     }
 
     // --------------------------------------------------------------- per frame
@@ -596,10 +678,11 @@
         if (wind) u.fall.value.set(wind.x, -9, wind.z);
       }
       const maxD = this.quality === 'low' ? 600 : this.quality === 'medium' ? 900 : 1100;
+      const zero = this._zeroM || (this._zeroM = new THREE.Matrix4().makeScale(0, 0, 0));
       for (const c of this.treeChunks) {
         const d = Math.hypot(c.userData.center.x - camPos.x, c.userData.center.z - camPos.z);
         c.visible = d < NEAR_TREES;
-        c.userData.far.visible = d >= NEAR_TREES && d < maxD;
+        this._showFar(c, d >= NEAR_TREES && d < maxD, zero); // (only a change costs anything)
       }
       for (const o of this.dynamic) o.update(dt, this.time);
     }
@@ -718,5 +801,5 @@
     addCollider(min, max, kind) { this.colliders.push({ min, max, kind }); }
   }
 
-  window.QWorld = { World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS };
+  window.QWorld = { riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS };
 })();

@@ -22,7 +22,16 @@
     if (e.source !== window.parent || e.origin !== location.origin) return;
     if (typeof e.data === 'string' && e.data[0] === '{') window.simReceive(e.data);
   });
-  window.onerror = (m, src, line) => send({ t: 'error', msg: String(m) + ' @' + line });
+  // An error inside the frame loop repeats every frame: report it once, and at most one error a
+  // second, so the app is not flooded (it shows the first one until dismissed anyway).
+  let lastErr = '', lastErrT = -1e9;
+  function reportError(msg) {
+    const now = Date.now();
+    if ((msg === lastErr && now - lastErrT < 10000) || now - lastErrT < 1000) return;
+    lastErr = msg; lastErrT = now;
+    send({ t: 'error', msg });
+  }
+  window.onerror = (m, src, line) => reportError(String(m) + ' @' + line);
 
   // ------------------------------------------------------------------ renderer
   // Created by load(), once the graphics quality is known.
@@ -42,6 +51,16 @@
     renderer.shadowMap.type = q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     renderer.autoClear = false;
     document.body.appendChild(renderer.domElement);
+    // the device can take the GPU away (memory pressure, a driver reset): freeze the flight rather
+    // than fly on blind, and carry on if the context comes back (three.js restores its resources)
+    renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      if (state.disposed) return; // released on purpose
+      e.preventDefault(); // allows a restore
+      state.gfxLost = true;
+      audio.silence();
+      reportError('The device reset its 3D graphics: the flight is frozen until they come back. If nothing happens, exit and start again.');
+    });
+    renderer.domElement.addEventListener('webglcontextrestored', () => { state.gfxLost = false; state.last = performance.now(); });
     camera.near = 0.05;
     camera.far = logDepth ? 12000 : 6000;
     camera.updateProjectionMatrix();
@@ -76,14 +95,16 @@
     camera.aspect = w / h; camera.updateProjectionMatrix();
     overlayMat.uniforms.res.value.set(w, h);
   }
-  window.addEventListener('resize', () => resize());
+  window.addEventListener('resize', () => { state.dirty = true; resize(); });
 
   // ------------------------------------------------------------------ state
   const state = {
     scene: null, world: null, drone: null, model: null, lesson: null,
     input: { roll: 0, pitch: 0, yaw: 0, throttle: 0 },
-    view: 'fpv', paused: false, loaded: false, quality: 'high', resScale: 1, slowT: 0, adaptT: 0,
-    cfg: {}, acc: 0, lacc: 0, last: performance.now(), telemT: 0, lessonT: 0,
+    prevPos: new V3(), prevQ: new THREE.Quaternion(), curPos: new V3(), curQ: new THREE.Quaternion(), lerpOk: false,
+    dirty: true, wakeT: 0, drawnT: 0, wasStill: false, disposed: false, raf: 0,
+    view: 'fpv', paused: false, loaded: false, gfxLost: false, quality: 'high', resScale: 1, slowT: 0, adaptT: 0,
+    cfg: {}, acc: 0, lsteps: 0, last: performance.now(), telemT: 0, lessonT: 0,
     fps: 60, fpsAcc: 0, fpsN: 0, camPos: new V3(), camSmooth: new V3(), gimbalQ: new THREE.Quaternion(), losQ: new THREE.Quaternion(),
     staticT: 0, lessonStatus: null, lessonDone: false,
     // statistics: cumulative since load (never reset), plus per-attempt clock
@@ -97,6 +118,9 @@
   resize();
 
   function handle(m) {
+    // a still picture is redrawn after a command (view, seek, config...), but not for the stick
+    // input the app streams every frame: while paused the sticks move nothing
+    if (m.t !== 'input') state.dirty = true;
     switch (m.t) {
       case 'load': load(m); break;
       case 'input':
@@ -135,7 +159,7 @@
   const MODES = ['beginner', 'angle', 'horizon', 'acro'], VIEWS = ['fpv', 'chase', 'los'];
 
   function command(c, m) {
-    if (c === 'dispose') { state.paused = true; audio.dispose(); return; }
+    if (c === 'dispose') { dispose(); return; }
     const d = state.drone;
     if (!d) return;
     // a replay shows a recorded flight: the pilot's arm / mode commands don't apply to it
@@ -165,6 +189,19 @@
       case 'render': state.hidden = !m.v; break;
       case 'sound': audio.setEnabled(!!m.v); break;
       case 'replay': replayCommand(m); break;
+    }
+  }
+
+  /** The flight screen is gone: stop the frame loop and give the GPU context back now, rather
+   *  than whenever the page (an iframe, a WebView) is collected - a browser allows only a few
+   *  live contexts, and the next flight would make another. */
+  function dispose() {
+    if (state.disposed) return;
+    state.disposed = true; state.paused = true; state.loaded = false;
+    audio.dispose();
+    if (state.raf) cancelAnimationFrame(state.raf);
+    if (renderer) {
+      try { renderer.dispose(); renderer.forceContextLoss(); } catch (e) { console.error(e); }
     }
   }
 
@@ -264,7 +301,8 @@
   function resetDrone() {
     const d = state.drone, s = state.lesson.spawn;
     d.reset(new V3(s.x, 0, s.z), s.yaw);
-    state.lesson.reset(); state.lacc = 0;
+    snapPose();
+    state.lesson.reset(); state.lsteps = 0;
     state.lessonDone = false; state.lessonFailedSent = false;
     state.camSmooth.set(0, 0, 0);
     state.airborne = false; state.airT = 0; state.gndT = 0; state.attemptT = 0; state.attemptOn = false;
@@ -274,9 +312,13 @@
   }
 
   /** Next drone on the H pad, keeping the lesson's progress, the attempt clock and the recording. */
+  /** After a teleport (reset, respawn): nothing is drawn between the old place and the new one. */
+  function snapPose() { state.prevPos.copy(state.drone.pos); state.prevQ.copy(state.drone.q); }
+
   function respawnDrone() {
     const d = state.drone, s = state.lesson.spawn;
     d.reset(new V3(s.x, 0, s.z), s.yaw);
+    snapPose();
     state.camSmooth.set(0, 0, 0);
     state.airborne = false; state.airT = 0; state.gndT = 0;
     send({ t: 'event', e: 'respawn' });
@@ -314,6 +356,17 @@
     // bar (one blocking build left the loading screen frozen for seconds on a slow tablet).
     const progress = (msg, p) => send({ t: 'loading', msg, p: Math.round(p * 1000) / 1000 });
     const yieldUi = () => new Promise((r) => setTimeout(r, 16));
+    // a long step comes as an iterator of slices: work ~40 ms at a time, then let the page (and,
+    // on the web, the app around this frame, which shares its thread) breathe
+    const sliced = async (it) => {
+      if (!it) return undefined;
+      let t0 = performance.now();
+      for (;;) {
+        const r = it.next();
+        if (r.done) return r.value;
+        if (performance.now() - t0 > 40) { await yieldUi(); t0 = performance.now(); }
+      }
+    };
     (async () => {
       try {
         await yieldUi();
@@ -329,7 +382,7 @@
         for (const st of steps) {
           progress(st.label, 0.7 * done / total);
           await yieldUi();
-          st.run();
+          await sliced(st.run());
           done += st.weight;
         }
         lesson.build(world);
@@ -360,7 +413,8 @@
         tc = performance.now();
         try {
           const px = state.quality === 'low' ? 512 : 768;
-          send({ t: 'minimap', img: window.QMinimap.renderMinimap(world, px), size: world.terrain.size, range: drone.radioRange });
+          const img = await sliced(window.QMinimap.renderMinimapSteps(world, px));
+          send({ t: 'minimap', img, size: world.terrain.size, range: drone.radioRange });
         } catch (e) { console.error(e); }
         const T = world.timings;
         perf.load = `heights ${T.heights} terrain ${T.terrain} trees ${T.trees} shaders ${Math.round(tCompile)} ` +
@@ -371,7 +425,7 @@
         send({ t: 'loaded', map: world.def.name, trees: world.treeCount });
       } catch (e) {
         console.error(e);
-        send({ t: 'error', msg: String(e && e.stack || e) });
+        reportError(String(e && e.stack || e));
       } finally {
         state.loading = false;
       }
@@ -381,7 +435,10 @@
   // ------------------------------------------------------------------ camera
   const tmpQ = new THREE.Quaternion(), tmpQ2 = new THREE.Quaternion(), tmpV = new V3(), tmpV2 = new V3(), tmpE = new THREE.Euler();
   const X_AXIS = new V3(1, 0, 0);
-  const LOS_BACK = 6; // line of sight: pilot stands this far behind the launch pad (m)
+  const { LOS_BACK, pilotXZ } = window.QLessons; // line of sight: the pilot stands this far behind the launch pad (m)
+  /** Where the pilot stands (x, z): behind the launch pad, opposite the heading at take-off. */
+  function pilotX(d) { return pilotXZ(d)[0]; }
+  function pilotZ(d) { return pilotXZ(d)[1]; }
   function updateCamera(dt) {
     const d = state.drone, p = d.p;
     const fpv = state.view === 'fpv';
@@ -426,8 +483,7 @@
       // take-off), eyes 1.7 m above the ground, and follows the drone with their head: a smooth turn,
       // not a locked-on camera. The view narrows a little with distance, as a pilot concentrates on
       // the drone, but never zooms in like binoculars: far away the drone is small, as it is for real.
-      const h = d.home, yaw = d.homeYaw || 0;
-      const px = h.x + Math.sin(yaw) * LOS_BACK, pz = h.z + Math.cos(yaw) * LOS_BACK;
+      const px = pilotX(d), pz = pilotZ(d);
       camera.position.set(px, d.world.terrain.heightAt(px, pz) + 1.7, pz);
       camera.lookAt(d.pos);
       const snap = state.losView !== true || state.camSmooth.lengthSq() === 0;
@@ -452,10 +508,6 @@
   // ------------------------------------------------------------------ statistics
   // Takeoff/landing use debounced ground contact so bounces don't count as extra flights.
   function updateStats(dt, d) {
-    // the lesson clock restarts with the attempt clock, so a replay ticks the lesson at the same times
-    if (d.armed && !state.attemptOn && !state.lessonDone && !d.crashed) { state.attemptOn = true; state.lacc = 0; }
-    if (state.attemptOn) state.attemptT += dt;
-    if (d.crashed) state.attemptOn = false;
     const flying = !d.onGround && !d.crashed;
     if (flying) {
       state.gndT = 0;
@@ -475,7 +527,8 @@
 
   // ------------------------------------------------------------------ loop
   const H = 1 / 500;
-  const LESSON_DT = 1 / 60;        // lesson clock (live and replay)
+  const LESSON_STEPS = 8;           // lessons tick every 8 physics steps...
+  const LESSON_DT = LESSON_STEPS * H; // ...16 ms: the lesson clock, live and in a replay
   /** Dynamic resolution: below 40 FPS for ~2 s, render at 80 % of the resolution (down to 50 %);
    *  still slow at the floor, shadows go off. Called twice a second with the measured FPS. Only
    *  ever lowers, so it can't oscillate; a new flight starts again from full resolution. */
@@ -528,62 +581,94 @@ load ms  ${perf.load}` : '');
     return (b + 360) % 360;
   }
 
+  /** One lesson tick (live). Completion and failure are reported the moment they happen. */
+  function lessonTick(d, now) {
+    const st = state.lesson.tick(LESSON_DT, d);
+    if (!st) return;
+    state.lst = st;
+    if (state.lessonDone) return; // (it keeps ticking: some lessons animate on)
+    // lessons with several sorties (target hunt) put a fresh drone back on the pad themselves
+    if (st.respawn) {
+      // sample the hit / loss pose and the fresh drone on the pad (same time stamp: the replay
+      // jumps instead of flying between them), so a replay reproduces the hit exactly
+      if (state.attemptOn) state.recorder.finish(state.attemptT, d, state.input);
+      respawnDrone();
+      if (state.attemptOn) state.recorder.finish(state.attemptT + 0.001, d, state.input);
+    }
+    if (st.done) {
+      state.lessonDone = true; state.attemptOn = false;
+      // the recording goes first, so the host can keep it if this run is a new best
+      state.recorder.finish(state.attemptT, d, state.input);
+      send(Object.assign({ t: 'rec', lesson: state.lesson.id, preset: state.cfg.preset || 'fpv' }, state.recorder.toJSON()));
+      send({ t: 'lesson', text: st.text, progress: 1, done: true, score: st.score, time: +state.attemptT.toFixed(2) });
+    } else if (st.failed) {
+      // once per crash: the status cannot change until the pilot resets
+      if (!state.lessonFailedSent) { state.lessonFailedSent = true; send({ t: 'lesson', text: st.text, progress: st.progress, failed: true }); }
+    }
+  }
+
   const CHECKPOINT_S = 10;         // replay: lesson state saved this often (s)
+  const STILL_REDRAW_MS = 500;     // a still picture (paused, replay stopped) is redrawn this often anyway
   function frame(now) {
-    requestAnimationFrame(frame);
+    if (state.disposed) return;
+    state.raf = requestAnimationFrame(frame);
     let dt = (now - state.last) / 1000; state.last = now;
     if (dt > 0.1) dt = 0.1;
-    if (!state.loaded || (state.hidden && state.paused)) return; // covered by another screen
+    if (!state.loaded || state.gfxLost || (state.hidden && state.paused)) return; // covered by another screen, or no GPU
     const d = state.drone;
-    state.fpsAcc += dt; state.fpsN++;
-    if (state.fpsAcc > 0.5) { state.fps = state.fpsN / state.fpsAcc; state.fpsAcc = 0; state.fpsN = 0; adaptQuality(state.fps); }
+    // nothing moves while paused (or behind the lesson-complete dialog) or in a stopped replay:
+    // draw only after a command or a resize, not 60 times a second (battery, heat, fan noise)
+    // (for a moment after a change, or after stopping, drawing goes on: the camera glides to its place)
+    const still = !!(state.paused || (state.replay && !state.replay.playing));
+    if (state.dirty || still !== state.wasStill) state.wakeT = now + 800;
+    if (state.dirty) state.telemT = 0; // and tell the app what changed straight away (replay seek)
+    state.dirty = false; state.wasStill = still;
+    if (still && now > state.wakeT && now - state.drawnT < STILL_REDRAW_MS) return;
+    state.drawnT = now;
+    if (!still) {
+      state.fpsAcc += dt; state.fpsN++;
+      if (state.fpsAcc > 0.5) { state.fps = state.fpsN / state.fpsAcc; state.fpsAcc = 0; state.fpsN = 0; adaptQuality(state.fps); }
+    }
 
     const tP0 = performance.now();
     if (state.replay) {
       if (!state.paused) replayStep(dt);
     } else if (!state.paused) {
+      // Physics, the attempt clock and the lessons advance together, step by step: a lesson ticks
+      // every LESSON_STEPS steps on the pose of that very moment, at attempt time k * LESSON_DT -
+      // the times and (interpolated) poses a replay ticks it on, so it re-runs the same way.
       state.acc += dt;
       let n = 0;
-      while (state.acc >= H && n < 60) { d.step(H, state.input); state.acc -= H; n++; }
+      state.lst = null;
+      while (state.acc >= H && n < 60) {
+        state.prevPos.copy(d.pos); state.prevQ.copy(d.q); // for drawing between steps (below)
+        d.step(H, state.input); state.acc -= H; n++;
+        // the attempt (and the lesson clock with it) starts when the motors are armed
+        if (d.armed && !state.attemptOn && !state.lessonDone && !d.crashed) { state.attemptOn = true; state.lsteps = 0; }
+        if (d.crashed) state.attemptOn = false;
+        if (state.attemptOn) state.attemptT += H;
+        if (++state.lsteps >= LESSON_STEPS) { state.lsteps = 0; lessonTick(d, now); }
+      }
       if (n >= 60) state.acc = 0;
+      if (n === 0 && !state.lerpOk) snapPose();
+      state.lerpOk = true;
       updateStats(dt, d);
       if (state.attemptOn) state.recorder.sample(state.attemptT, d, state.input);
-
-      // lessons tick on a fixed clock (not the frame time), so a replay re-runs them identically
-      // (the target hunt's crates are seeded and integrated per tick)
-      let st = null;
-      state.lacc += dt;
-      for (let k = 0; state.lacc >= LESSON_DT && k < 30; k++) {
-        state.lacc -= LESSON_DT;
-        const s1 = state.lesson.tick(LESSON_DT, d);
-        // lessons with several sorties (target hunt) put a fresh drone back on the pad themselves
-        if (s1 && s1.respawn) {
-          // sample the hit / loss pose and the fresh drone on the pad (same time stamp: the replay
-          // jumps instead of flying between them), so a replay reproduces the hit exactly
-          if (state.attemptOn) state.recorder.finish(state.attemptT, d, state.input);
-          respawnDrone();
-          if (state.attemptOn) state.recorder.finish(state.attemptT + 0.001, d, state.input);
-        }
-        if (s1) st = s1;
-        if (s1 && (s1.done || s1.failed)) break;
-      }
-      if (state.lacc > LESSON_DT) state.lacc = 0;
-      if (st && !state.lessonDone) {
-        if (st.done) {
-          state.lessonDone = true; state.attemptOn = false;
-          // the recording goes first, so the host can keep it if this run is a new best
-          state.recorder.finish(state.attemptT, d, state.input);
-          send(Object.assign({ t: 'rec', lesson: state.lesson.id, preset: state.cfg.preset || 'fpv' }, state.recorder.toJSON()));
-          send({ t: 'lesson', text: st.text, progress: 1, done: true, score: st.score, time: +state.attemptT.toFixed(2) });
-        }
-        else if (st.failed) {
-          // once per crash: the status cannot change until the pilot resets
-          if (!state.lessonFailedSent) { state.lessonFailedSent = true; send({ t: 'lesson', text: st.text, progress: st.progress, failed: true }); }
-        }
-        else if (now - state.lessonT > 150) { state.lessonT = now; send({ t: 'lesson', text: st.text, progress: st.progress }); }
-      }
+      const st = state.lst;
+      // progress text: a few times a second is plenty
+      if (st && !state.lessonDone && !st.failed && now - state.lessonT > 150) { state.lessonT = now; send({ t: 'lesson', text: st.text, progress: st.progress }); }
     }
 
+    // Drawn where the drone is *now*, between the last two 500 Hz steps by the time left over in
+    // the accumulator - not at the last step: at 144 Hz a frame gets 3 or 4 steps, and the
+    // uneven jumps showed as judder (+-14 % apparent speed). The true pose is put back below.
+    const lerp = !state.replay && !state.paused && state.lerpOk;
+    if (lerp) {
+      state.curPos.copy(d.pos); state.curQ.copy(d.q);
+      const a = Math.min(1, state.acc / H);
+      d.pos.lerpVectors(state.prevPos, state.curPos, a);
+      d.q.slerpQuaternions(state.prevQ, state.curQ, a);
+    }
     const tU0 = performance.now();
     updateCamera(dt);
     updateModel();
@@ -603,6 +688,7 @@ load ms  ${perf.load}` : '');
     renderer.render(state.scene, camera);
     if (perf.on) perfFrame(now, tU0 - tP0, tR0 - tU0, performance.now() - tR0);
     if (noise > 0.01) renderer.render(overlayScene, overlayCam);
+    if (lerp) { d.pos.copy(state.curPos); d.q.copy(state.curQ); }
 
     // audio
     if (state.replay && !state.replay.playing) audio.silence();
@@ -616,12 +702,21 @@ load ms  ${perf.load}` : '');
       state.telemT = now;
       tmpE.setFromQuaternion(d.q, 'YXZ');
       const hs = Math.hypot(d.vel.x, d.vel.z);
+      // Position as the remote knows it: from GPS. Without a fix it stays at the last fixed point
+      // (the map's drone marker stops there and home is out of reach) until the fix returns.
+      const fix = state.gpsFix || (state.gpsFix = { x: d.pos.x, z: d.pos.z });
+      if (!d.fail.gps) { fix.x = d.pos.x; fix.z = d.pos.z; }
       send({
         t: 'telem',
-        alt: +d.agl.toFixed(2), msl: +d.pos.y.toFixed(1), spd: +d.vel.length().toFixed(2), hs: +hs.toFixed(2), vs: +d.vel.y.toFixed(2),
+        // alt: above the ground below (vision sensors, lessons, stats); h: above the take-off point,
+        // what a real remote's altimeter (barometer) shows
+        alt: +d.agl.toFixed(2), h: +(d.pos.y - d.home.y - 0.06).toFixed(2), msl: +d.pos.y.toFixed(1), spd: +d.vel.length().toFixed(2), hs: +hs.toFixed(2), vs: +d.vel.y.toFixed(2),
         volt: +d.voltage.toFixed(2), cell: +(d.voltage / d.p.cells).toFixed(2), cellF: +(d.vFilt / d.p.cells).toFixed(2), pct: Math.round(d.soc * 100), amp: +d.current.toFixed(1), mah: Math.round(d.mah),
-        thr: +d.thrBase.toFixed(3), armed: d.armed, mode: d.mode, dist: Math.round(Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z)),
-        rssi: +d.rssi.toFixed(2), ft: +d.flightTime.toFixed(1), hdg: Math.round(d.heading), pitch: Math.round(tmpE.x / DEG), roll: Math.round(-tmpE.z / DEG),
+        thr: +d.thrBase.toFixed(3), armed: d.armed, mode: d.mode, dist: Math.round(Math.hypot(fix.x - d.home.x, fix.z - d.home.z)),
+        rssi: +d.rssi.toFixed(2),
+        // a replay has no battery or flight clock (the recording holds poses, sticks and motors):
+        // its timer is the attempt clock
+        ft: +(state.replay ? state.attemptT : d.flightTime).toFixed(1), hdg: Math.round(d.heading), pitch: Math.round(tmpE.x / DEG), roll: Math.round(-tmpE.z / DEG),
         crashed: d.crashed, reason: d.crashReason, view: state.view, fps: Math.round(state.fps), res: +(renderer.getPixelRatio()).toFixed(2), sh: renderer.shadowMap.enabled, fs: d.failsafe, vrs: +(d.vrs || 0).toFixed(2),
         wind: +d.wind.length().toFixed(1), wdir: windFrom(d.wind), ground: d.onGround, rth: d.rth ? d.rth.phase : undefined,
         nogps: d.fail.gps || undefined, mout: d.fail.motor >= 0 || undefined, fland: d.forceLand || undefined,
@@ -629,12 +724,14 @@ load ms  ${perf.load}` : '');
         rp: state.replay ? [+state.replay.t.toFixed(2), +state.replay.track.duration.toFixed(2), state.replay.playing ? 1 : 0, state.replay.speed] : undefined,
         in: state.replay ? [state.input.roll, state.input.pitch, state.input.yaw, state.input.throttle].map(v => +v.toFixed(3)) : undefined,
         odo: +state.odo.toFixed(2), air: +state.air.toFixed(2), at: +state.attemptT.toFixed(1),
-        x: +d.pos.x.toFixed(1), z: +d.pos.z.toFixed(1), hx: +d.home.x.toFixed(1), hz: +d.home.z.toFixed(1),
+        x: +fix.x.toFixed(1), z: +fix.z.toFixed(1), hx: +d.home.x.toFixed(1), hz: +d.home.z.toFixed(1),
+        pl: [+pilotX(d).toFixed(1), +pilotZ(d).toFixed(1)],
+        gim: !!d.p.gimbal, vis: !!d.p.vision, // stabilised camera; downward vision sensors
         mk: state.lesson.markers().map(m => [Math.round(m[0]), Math.round(m[1]), m[2]]),
       });
     }
   }
-  requestAnimationFrame(frame);
+  state.raf = requestAnimationFrame(frame);
 
   // ------------------------------------------------------------------ standalone debug mode
   if (!embedded) {

@@ -21,7 +21,11 @@
     snow: lin(0xf2f5f8), alpineGrass: lin(0x6c8a45), scree: lin(0x8f8a82),
     desert1: lin(0xd2a56d), desert2: lin(0xc48a52), red1: lin(0xa5532f), red2: lin(0xb86b3c),
     red3: lin(0x8c4529), pale: lin(0xd9b98c), mud: lin(0x6b5a3e),
+    gravel: lin(0x9a907c), meadow: lin(0x5c8a30),
   };
+
+  /** Smooth minimum: min(a, b) with the corner rounded over about k. */
+  const smin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k * 0.25; };
 
   // City street grid (structures.js builds the blocks): streets every 64 m, 16 m wide, along x and
   // z through the origin; the four blocks around the H pad (an intersection) are a park.
@@ -53,10 +57,21 @@
       sun: [0.45, 0.62, 0.35],
       skyTop: 0x3f7fd0, skyHorizon: 0xbcd6ee, fog: 0xc4d7e8, fogDensity: 0.00055,
       sunColor: 0xfff1dc, cloudCover: 0.45,
+      // A lake district: a river comes down from the mountains in the north-east into the lake
+      // north-east of the pad, and a slow river drains the lakes east of the pad to the south-east.
+      rivers: [
+        { pts: [[5200, -3700], [3100, -2400], [1800, -1400], [1100, -950], [650, -680], [390, -540]], width: 16, top: 34, meander: 55, reach: 320 },
+        { pts: [[330, -470], [370, -300], [400, -110], [380, 110], [500, 280], [760, 300], [1100, 520], [2000, 1000], [4000, 1800], [7500, 2900]], width: 20, meander: 35, plain: 60, reach: 320 },
+      ],
       raw(N, x, z) {
         const r = Math.hypot(x, z);
         let h = 30 * N.fbm(x / 520, z / 520, 5) + 7 * N.fbm(x / 130 + 7, z / 130, 4) + 1.0 * N.fbm(x / 22, z / 22, 3);
-        h += 170 * smoothstep(650, 1150, r) * N.ridged(x / 700 + 3, z / 700, 5);
+        // the ranges start at an irregular distance, not on a circle around the pad (skipped near
+        // it, where they can't reach: the noise is most of the map's generation time)
+        if (r > 460) {
+          const k = smoothstep(650, 1150, r + 180 * N.fbm(x / 900 + 20, z / 900, 2));
+          if (k > 0) h += 170 * k * N.ridged(x / 700 + 3, z / 700, 5);
+        }
         return h;
       },
       color(N, x, z, h, slope, out) {
@@ -67,7 +82,8 @@
         mix3(out, C.dirt, smoothstep(0.28, 0.45, slope + 0.05 * n2), out);
         mix3(out, C.rock, smoothstep(0.42, 0.6, slope + 0.05 * n2), out);
         mix3(out, C.snow, smoothstep(150, 175, h + 12 * n1) * (1 - smoothstep(0.55, 0.75, slope)), out);
-        mix3(out, C.sand, 1 - smoothstep(this.water + 0.8, this.water + 2.5, h), out);
+        // a narrow beach at the waterline (the floodplains of the rivers lie just above it: grass)
+        mix3(out, C.sand, 1 - smoothstep(this.water + 0.45, this.water + 1.1 + 0.4 * n2, h), out);
         mix3(out, C.mud, 1 - smoothstep(this.water - 2, this.water + 0.2, h), out);
       },
       vegetation(N, x, z, h, slope, rnd) {
@@ -161,6 +177,9 @@
       sun: [0.3, 0.7, 0.45],
       skyTop: 0x3f7fd0, skyHorizon: 0xbcd6ee, fog: 0xbcd0c4, fogDensity: 0.0009,
       sunColor: 0xfff1dc, cloudCover: 0.5,
+      // a creek runs north to south through the forest, east of the ring course
+      rivers: [{ pts: [[260, -7000], [240, -2600], [190, -1300], [180, -600], [210, -100], [160, 500], [260, 1500], [200, 7000]], width: 16, depth: 2, top: 9, end: -14, meander: 45, wavelength: 200, plain: 22, bank: 4, reach: 260 }],
+      riparian: 'broad',
       raw(N, x, z) { return 12 * N.fbm(x / 400, z / 400, 4) + 3 * N.fbm(x / 70, z / 70, 3) + 120 * smoothstep(800, 1150, Math.hypot(x, z)) * N.ridged(x / 600, z / 600, 4); },
       color(N, x, z, h, slope, out) {
         const n1 = N.n2(x / 60, z / 60), n2 = N.n2(x / 12 + 3, z / 12);
@@ -185,12 +204,24 @@
       sun: [-0.35, 0.55, 0.5],
       skyTop: 0x2f6fd6, skyHorizon: 0xc6daf0, fog: 0xc9d9ea, fogDensity: 0.00032,
       sunColor: 0xfff6ea, cloudCover: 0.35,
-      raw(N, x, z) {
+      // A glacial valley: its river comes down from the west into the lake around the pad and
+      // leaves it to the east; the valley floor climbs with the river towards its source.
+      rivers: [
+        { pts: [[-6500, 400], [-4200, -200], [-2600, 250], [-1500, -80], [-800, 90], [-420, 30], [-250, 15]], width: 14, top: 150, meander: 45, reach: 450, shape: 900, plain: 30 },
+        { pts: [[150, 40], [420, 130], [900, -60], [1700, 140], [3000, -120], [5000, 150], [7500, 0]], width: 18, meander: 40, reach: 450, shape: 900, plain: 50 },
+      ],
+      raw(N, x, z, T) {
         const r = Math.hypot(x, z * 1.4);
-        const valley = smoothstep(90, 850, r);
-        const m = N.ridged(x / 800, z / 800, 6, 2.0, 0.5);
+        const q = T && T.riverNear(x, z);
+        const valley = smoothstep(90, 850, q ? Math.min(r, 110 + 1.4 * q.d) : r);
+        const m = valley > 0 ? N.ridged(x / 800, z / 800, 6, 2.0, 0.5) : 0;
         let h = 14 * N.fbm(x / 300, z / 300, 4) + 2.5 * N.fbm(x / 40, z / 40, 3);
-        h += valley * (420 * Math.pow(m, 1.5) + 90 * N.fbm(x / 400 + 9, z / 400, 4));
+        if (valley > 0) h += valley * (420 * Math.pow(m, 1.5) + 90 * N.fbm(x / 400 + 9, z / 400, 4));
+        // up in the mountains the land never dips to the lake level (no lakes sitting in holes
+        // hundreds of metres below the peaks around them)
+        const floor = this.water + 2 + valley * (70 + 35 * N.fbm(x / 260 + 4, z / 260, 3));
+        h += (-smin(-h, -floor, 10) - h) * smoothstep(0.15, 0.4, valley);
+        if (q) h += Math.max(0, q.sl - this.water) * (1 - smoothstep(450, 900, q.d));
         return h;
       },
       color(N, x, z, h, slope, out) {
@@ -221,13 +252,19 @@
       sun: [0.55, 0.5, -0.4],
       skyTop: 0x3c78c8, skyHorizon: 0xe6d2b4, fog: 0xe2cfb0, fogDensity: 0.00045,
       sunColor: 0xffe7c4, cloudCover: 0.15,
-      raw(N, x, z) {
-        const v = N.fbm(x / 450, z / 450, 5) + 0.22 * N.fbm(x / 90, z / 90, 3);
+      // the river that cut the canyon winds across the map south of the pad; the floor and the
+      // terraces follow it
+      rivers: [{ pts: [[-7000, 1600], [-3500, 900], [-1700, 650], [-800, 420], [-250, 330], [300, 420], [900, 250], [1700, 520], [3200, 300], [7000, 1000]], width: 18, depth: 2, top: 6, end: -10, meander: 60, wavelength: 320, plain: 30, reach: 600 }],
+      riparian: 'broad',
+      raw(N, x, z, T) {
+        const q = T && T.riverNear(x, z);
+        const near = q ? 1 - smoothstep(60, 450, q.d) : 0;
+        const v = N.fbm(x / 450, z / 450, 5) + 0.22 * N.fbm(x / 90, z / 90, 3) - 0.3 * near;
         let h = 0;
         h += 45 * smoothstep(0.06, 0.12, v);
         h += 32 * smoothstep(0.30, 0.355, v);
         h += 26 * smoothstep(0.52, 0.57, v);
-        h += 2.5 * N.fbm(x / 45, z / 45, 4) + 7 * N.fbm(x / 220, z / 220, 3);
+        h += (2.5 * N.fbm(x / 45, z / 45, 4) + 7 * N.fbm(x / 220, z / 220, 3)) * (1 - 0.7 * near);
         const floor = 1 - smoothstep(0.0, 0.1, v);
         h += floor * 2.5 * (0.5 + 0.5 * Math.sin(x / 16 + z / 40 + 4 * N.fbm(x / 130, z / 130, 2)));
         return h;
@@ -256,6 +293,243 @@
   };
 
   // ---------------------------------------------------------------------------------------------
+  // Rivers. A map lists each as control points from source to mouth; the river follows a smooth
+  // curve through them plus a noise wiggle (meanders), and the terrain is carved along it: a
+  // channel, low banks, a flat floodplain, then valley walls that are steeper the higher the land
+  // beside them (a broad valley through hills, a V-shaped gorge through mountains). A river with a
+  // `top` falls from that surface height at its source to `end` (the map's water level by default)
+  // and is drawn as its own water surface; one without flows at the water level, and the map's
+  // water plane fills its channel.
+  const RIVER_CELL = 64, RIVER_STEP = 12, RIVER_CHUNK = 8;
+  /** Distance from (px, pz) to the segment (ax, az)-(bx, bz). */
+  function segDist(px, pz, ax, az, bx, bz) {
+    const dx = bx - ax, dz = bz - az;
+    let t = ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz || 1);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const ex = ax + dx * t - px, ez = az + dz * t - pz;
+    return Math.sqrt(ex * ex + ez * ez);
+  }
+  // river search cells cover the world (FAR_SIZE / 2 = 7 km) plus the farthest reach
+  const RIVER_OFF = Math.ceil(8200 / RIVER_CELL), RIVER_GRID = 2 * RIVER_OFF;
+  /** Index of the search cell holding (x, z), or -1 outside the grid. */
+  let cellX = NaN, cellZ = NaN, cellI = -1; // the last lookup: every river asks for the same point
+  function cellAt(x, z) {
+    if (x === cellX && z === cellZ) return cellI;
+    const i = Math.floor(x / RIVER_CELL) + RIVER_OFF, j = Math.floor(z / RIVER_CELL) + RIVER_OFF;
+    cellX = x; cellZ = z;
+    return (cellI = i < 0 || j < 0 || i >= RIVER_GRID || j >= RIVER_GRID ? -1 : j * RIVER_GRID + i);
+  }
+
+  class River {
+    constructor(N, def, water, salt) {
+      this.w = def.width / 2;               // channel half width (m)
+      this.depth = def.depth || 2.5;        // channel depth below the surface at its centre
+      this.bank = def.bank || 6;            // width of the slope from the water up to the bank top
+      this.lift = def.lift || 0.9;          // bank top above the water
+      this.plain = def.plain != null ? def.plain : 40; // floodplain width beyond the bank
+      this.reach = def.reach || 450;        // the carving fades out by this distance
+      this.range = Math.max(this.reach, def.shape || 0); // nearCoarse measures this far (map shapes)
+      this.water = water;
+      const end = def.end != null ? def.end : water, top = def.top != null ? def.top : end;
+      this.flat = top === end && end === water;
+      // smooth curve through the control points (Catmull-Rom), every few metres
+      const P = def.pts, c = [];
+      const cr = (a, b, d, e, t) => 0.5 * (2 * b + (d - a) * t + (2 * a - 5 * b + 4 * d - e) * t * t + (3 * b - a - 3 * d + e) * t * t * t);
+      for (let k = 0; k < P.length - 1; k++) {
+        const p0 = P[Math.max(0, k - 1)], p1 = P[k], p2 = P[k + 1], p3 = P[Math.min(P.length - 1, k + 2)];
+        const n = Math.max(2, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 4));
+        for (let i = 0; i < n; i++) c.push([cr(p0[0], p1[0], p2[0], p3[0], i / n), cr(p0[1], p1[1], p2[1], p3[1], i / n)]);
+      }
+      c.push(P[P.length - 1].slice());
+      const arc = [0];
+      for (let i = 1; i < c.length; i++) arc.push(arc[i - 1] + Math.hypot(c[i][0] - c[i - 1][0], c[i][1] - c[i - 1][1]));
+      // meanders: a sideways shift by noise along the length, none at the two ends (the source and
+      // the mouth stay where the map put them)
+      const L0 = arc[arc.length - 1], amp = def.meander != null ? def.meander : 40, wl = def.wavelength || 280;
+      const m = c.map((p, i) => {
+        const a = c[Math.max(0, i - 1)], b = c[Math.min(c.length - 1, i + 1)];
+        const tx = b[0] - a[0], tz = b[1] - a[1], tl = Math.hypot(tx, tz) || 1;
+        const o = amp * N.fbm(arc[i] / wl + salt * 13.1, salt * 7.7, 3) * smoothstep(0, 250, arc[i]) * smoothstep(0, 250, L0 - arc[i]);
+        return [p[0] - tz / tl * o, p[1] + tx / tl * o];
+      });
+      // resample evenly
+      const X = [m[0][0]], Z = [m[0][1]];
+      let carry = 0;
+      for (let i = 1; i < m.length; i++) {
+        const ax = m[i - 1][0], az = m[i - 1][1], l = Math.hypot(m[i][0] - ax, m[i][1] - az);
+        let t = RIVER_STEP - carry;
+        while (t <= l) { X.push(ax + (m[i][0] - ax) * t / l); Z.push(az + (m[i][1] - az) * t / l); t += RIVER_STEP; }
+        carry = l - (t - RIVER_STEP);
+      }
+      X.push(m[m.length - 1][0]); Z.push(m[m.length - 1][1]);
+      this.x = Float64Array.from(X); this.z = Float64Array.from(Z);
+      // the surface falls faster near the source, as real long profiles do
+      const n = X.length, S = new Float64Array(n);
+      let len = 0; const sl = [0];
+      for (let i = 1; i < n; i++) { len += Math.hypot(X[i] - X[i - 1], Z[i] - Z[i - 1]); sl.push(len); }
+      for (let i = 0; i < n; i++) S[i] = end + (top - end) * Math.pow(1 - sl[i] / len, 1.6);
+      this.s = S; this.length = len;
+      // Nearest-point search, coarse to fine: the centre line in chunks of RIVER_CHUNK segments,
+      // each with its chord and how far the line strays from that chord (dev), listed by the grid
+      // cells within reach. A query measures the chords of its cell's chunks, then only the fine
+      // segments of the chunks that could hold the nearest point.
+      const C = Math.ceil((n - 1) / RIVER_CHUNK);
+      this.chunkDev = new Float64Array(C);
+      for (let c = 0; c < C; c++) {
+        const k0 = c * RIVER_CHUNK, k1 = Math.min(n - 1, k0 + RIVER_CHUNK);
+        let dev = 0;
+        for (let k = k0 + 1; k < k1; k++) dev = Math.max(dev, segDist(X[k], Z[k], X[k0], Z[k0], X[k1], Z[k1]));
+        this.chunkDev[c] = dev + 1e-6;
+      }
+      this.cells = new Array(RIVER_GRID * RIVER_GRID).fill(null);
+      const R = this.range, half = RIVER_CELL * Math.SQRT1_2;
+      for (let c = 0; c < C; c++) {
+        const k0 = c * RIVER_CHUNK, k1 = Math.min(n - 1, k0 + RIVER_CHUNK), pad = R + this.chunkDev[c] + half;
+        const i0 = Math.floor((Math.min(X[k0], X[k1]) - pad) / RIVER_CELL), i1 = Math.floor((Math.max(X[k0], X[k1]) + pad) / RIVER_CELL);
+        const j0 = Math.floor((Math.min(Z[k0], Z[k1]) - pad) / RIVER_CELL), j1 = Math.floor((Math.max(Z[k0], Z[k1]) + pad) / RIVER_CELL);
+        for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+          // only cells whose centre is within reach of the chunk (plus the cell's own half-diagonal)
+          const dc = segDist((i + 0.5) * RIVER_CELL, (j + 0.5) * RIVER_CELL, X[k0], Z[k0], X[k1], Z[k1]);
+          if (dc > pad) continue;
+          if (i + RIVER_OFF < 0 || j + RIVER_OFF < 0 || i + RIVER_OFF >= RIVER_GRID || j + RIVER_OFF >= RIVER_GRID) continue;
+          const key = (j + RIVER_OFF) * RIVER_GRID + i + RIVER_OFF;
+          let cell = this.cells[key];
+          if (!cell) this.cells[key] = cell = { lb: Infinity, list: [] };
+          cell.list.push(c);
+          // no point of the cell is nearer to the river than this
+          cell.lb = Math.min(cell.lb, dc - this.chunkDev[c] - half);
+        }
+      }
+      this._lb = new Float64Array(C);
+      this.minS = Math.min(top, end);
+      this.maxDev = this.chunkDev.reduce((a, b) => Math.max(a, b), 0);
+      // beyond this distance from the centre line the river doesn't tint the ground (see colorAt)
+      this.colorReach = this.w + this.bank * 2.5 + this.plain * 1.1;
+      this._q = { d: 0, sl: 0, k: 0, t: 0 }; this._qx = NaN; this._qz = NaN; this._qr = null;
+    }
+
+    /** Nearest point of the centre line within reach: { d (m), sl (surface height there), k, t }
+     *  (one object, reused), or null. */
+    near(x, z) {
+      if (x === this._qx && z === this._qz) return this._qr;
+      this._qx = x; this._qz = z; this._qr = null;
+      const ci = cellAt(x, z), cell = ci < 0 ? null : this.cells[ci];
+      if (!cell) return null;
+      const list = cell.list;
+      const X = this.x, Z = this.z, last = X.length - 1, dev = this.chunkDev, lb = this._lb;
+      // an upper bound from the chords, then the fine segments of every chunk that can beat it
+      let ub = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i], k0 = c * RIVER_CHUNK, k1 = Math.min(last, k0 + RIVER_CHUNK);
+        const dc = segDist(x, z, X[k0], Z[k0], X[k1], Z[k1]);
+        lb[c] = dc - dev[c];
+        if (dc + dev[c] < ub) ub = dc + dev[c];
+      }
+      let best = Infinity, bk = 0, bt = 0;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (lb[c] > ub) continue;
+        const k0 = c * RIVER_CHUNK, k1 = Math.min(last, k0 + RIVER_CHUNK);
+        for (let k = k0; k < k1; k++) {
+          const ax = X[k], az = Z[k], dx = X[k + 1] - ax, dz = Z[k + 1] - az;
+          let t = ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1);
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          const ex = ax + dx * t - x, ez = az + dz * t - z, d2 = ex * ex + ez * ez;
+          if (d2 < best) { best = d2; bk = k; bt = t; }
+        }
+      }
+      const d = Math.sqrt(best);
+      if (d > this.reach) return null;
+      const q = this._q;
+      q.d = d; q.k = bk; q.t = bt; q.sl = this.s[bk] + (this.s[bk + 1] - this.s[bk]) * bt;
+      return (this._qr = q);
+    }
+
+    /** Distance to the river and its surface height there, smoothly interpolated between the
+     *  corners of the search grid (measured to the chunk chords, each corner once): for map shapes
+     *  that follow the river at large scale (valley sides, canyon floors), not for its banks. The
+     *  distance is capped at twice the reach. One object, reused. */
+    nearCoarse(x, z) {
+      if (x === this._ncx && z === this._ncz) return this._c;
+      this._ncx = x; this._ncz = z;
+      const gx = x / RIVER_CELL + RIVER_OFF, gz = z / RIVER_CELL + RIVER_OFF;
+      const i = Math.floor(gx), j = Math.floor(gz);
+      if (!this._c) this._corner(0, 0, 0);
+      if (i < 0 || j < 0 || i >= RIVER_GRID || j >= RIVER_GRID) { this._c.d = 2 * this.range; this._c.sl = this.minS; return this._c; }
+      const u = gx - i, v = gz - j, G = RIVER_GRID + 1, k = j * G + i;
+      const a = this._corner(k, i, j), b = this._corner(k + 1, i + 1, j), c = this._corner(k + G, i, j + 1), d = this._corner(k + G + 1, i + 1, j + 1);
+      const D = this._cd, S = this._cs, q = this._c;
+      q.d = (D[a] * (1 - u) + D[b] * u) * (1 - v) + (D[c] * (1 - u) + D[d] * u) * v;
+      q.sl = (S[a] * (1 - u) + S[b] * u) * (1 - v) + (S[c] * (1 - u) + S[d] * u) * v;
+      return q;
+    }
+
+    _corner(k, i, j) {
+      if (!this._cd) {
+        const n = (RIVER_GRID + 1) * (RIVER_GRID + 1);
+        this._cd = new Float32Array(n).fill(-1); this._cs = new Float32Array(n); this._c = { d: 0, sl: 0 };
+      }
+      if (this._cd[k] >= 0) return k;
+      const x = (i - RIVER_OFF) * RIVER_CELL, z = (j - RIVER_OFF) * RIVER_CELL;
+      const cell = i < RIVER_GRID && j < RIVER_GRID ? this.cells[j * RIVER_GRID + i] : null;
+      let best = Infinity, bs = this.minS;
+      if (cell) {
+        const X = this.x, Z = this.z, S = this.s, last = X.length - 1;
+        for (const c of cell.list) {
+          const k0 = c * RIVER_CHUNK, k1 = Math.min(last, k0 + RIVER_CHUNK);
+          const ax = X[k0], az = Z[k0], dx = X[k1] - ax, dz = Z[k1] - az;
+          let t = ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1);
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          const ex = ax + dx * t - x, ez = az + dz * t - z, d2 = ex * ex + ez * ez;
+          if (d2 < best) { best = d2; bs = S[k0] + (S[k1] - S[k0]) * t; }
+        }
+      }
+      this._cd[k] = Math.min(Math.sqrt(best), 2 * this.range); this._cs[k] = bs;
+      return k;
+    }
+
+    /** Lower bound of the distance from (x, z) to the river (Infinity: out of range): the
+     *  interpolated chord distance, less what interpolation (half a cell diagonal: the distance
+     *  changes by at most 1 m per m) and the chords (the line strays up to maxDev from them) can
+     *  hide. */
+    lowerBound(x, z) {
+      const ci = cellAt(x, z), cell = ci < 0 ? null : this.cells[ci];
+      if (!cell) return Infinity;
+      return Math.max(cell.lb, this.nearCoarse(x, z).d - RIVER_CELL * Math.SQRT1_2 - this.maxDev);
+    }
+
+    /** Height h of the land at (x, z) once this river has cut its valley. */
+    carve(h, x, z) {
+      // too far for the valley wall to come down below this land (or for the banks to be filled)?
+      const lb = this.lowerBound(x, z);
+      if (lb === Infinity) return h;
+      const e0 = this.w + this.bank + this.plain, dh = Math.max(0, h - this.minS);
+      if (lb > Math.max(e0 + (dh + 5) / (0.12 + 0.005 * dh), this.flat ? 0 : e0 + this.plain)) return h;
+      const q = this.near(x, z);
+      if (!q) return h;
+      const d = q.d, s = q.sl, w = this.w, b = this.bank;
+      let p;
+      if (d < w) p = s - this.depth * (1 - (d / w) * (d / w));
+      else if (d < w + b) p = s + this.lift * smoothstep(w, w + b, d);
+      else {
+        const e = d - w - b;
+        p = s + this.lift + 0.02 * Math.min(e, this.plain) + Math.max(0, e - this.plain) * (0.12 + 0.005 * Math.max(0, h - s));
+      }
+      let out = smin(h, p, 0.4 + 4 * smoothstep(w, w + b + this.plain, d));
+      // a river above the map's water level runs on dry land: hollows right beside it are filled up
+      // to its banks (otherwise it would flow along the top of an embankment, or leave a dry hole)
+      if (!this.flat && d >= w) {
+        const bankTop = s + this.lift * smoothstep(w, w + b, d);
+        if (out < bankTop) out += (bankTop - out) * (1 - smoothstep(w + b + this.plain * 0.5, w + b + this.plain * 1.5, d));
+      }
+      return h + (out - h) * (1 - smoothstep(this.reach * 0.7, this.reach, d));
+    }
+
+    /** Half width of the drawn water strip: the channel and the lower part of the bank slope. */
+    ribbonHalfWidth() { return this.w + this.bank * 0.45; }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Coarse terrain ring drawn around the detailed map out to the horizon.
   // Minimum height of flattened sites (pads, buildings) above the water surface (m).
   const FLATTEN_DRY_MARGIN = 1.0;
@@ -272,13 +546,73 @@
       this.segs = quality === 'low' ? 300 : quality === 'medium' ? 420 : 520;
       this.water = this.def.water;
       const N = this.N;
+      this.rivers = (this.def.rivers || []).map((r, i) => new River(N, r, this.water, i + 1));
       // pad elevation & flatten
-      this.padH = Math.max(this.def.raw(N, 0, 0), this.water + 2.5);
+      this.padH = Math.max(this.baseHeight(0, 0), this.water + 2.5);
       this.flatten = [{ x: 0, z: 0, r0: 22, r1: 75, h: this.padH }];
     }
 
+    /** The map's land with its river valleys cut in (no pads or building sites levelled yet). */
+    baseHeight(x, z) {
+      let h = this.def.raw(this.N, x, z, this);
+      for (let i = 0; i < this.rivers.length; i++) h = this.rivers[i].carve(h, x, z);
+      return h;
+    }
+
+    /** Nearest river point to (x, z) over all rivers, smoothly approximated ({ d, sl } or null):
+     *  for map shapes that follow the rivers (valleys, canyon floors). */
+    riverNear(x, z) {
+      let best = null;
+      for (let i = 0; i < this.rivers.length; i++) {
+        const q = this.rivers[i].nearCoarse(x, z);
+        if (!best || q.d < best.d) best = q;
+      }
+      return best && best.d < 2 * this.rivers[0].range ? best : null;
+    }
+
+    /** Distance (m) from (x, z) to the nearest river's channel edge (negative in the channel). */
+    riverDist(x, z) {
+      let best = Infinity;
+      for (let i = 0; i < this.rivers.length; i++) {
+        const r = this.rivers[i];
+        if (r.lowerBound(x, z) - r.w >= best) continue;
+        const q = r.near(x, z);
+        if (q) best = Math.min(best, q.d - r.w);
+      }
+      return best;
+    }
+
+    /** Height of the water surface at (x, z): a river's own surface where one runs above the
+     *  map's water level, otherwise the water level (-1000 on maps without water). */
+    waterAt(x, z) {
+      let w = this.water;
+      for (let i = 0; i < this.rivers.length; i++) {
+        const r = this.rivers[i];
+        if (r.flat) continue;
+        const q = r.near(x, z);
+        if (q && q.d < r.ribbonHalfWidth() && q.sl > w) w = q.sl;
+      }
+      return w;
+    }
+
+    /** Surface colour of the land (the map's colouring, then gravel banks and greener floodplains
+     *  along the rivers). */
+    colorAt(x, z, h, slope, out) {
+      this.def.color(this.N, x, z, h, slope, out);
+      for (let i = 0; i < this.rivers.length; i++) {
+        const r = this.rivers[i];
+        if (r.lowerBound(x, z) > r.colorReach) continue;
+        const q = r.near(x, z);
+        if (!q) continue;
+        const e = q.d - r.w;
+        if (e < r.bank * 1.3) mix3(out, h < q.sl + 0.15 ? C.mud : C.gravel, 1 - smoothstep(r.bank * 0.6, r.bank * 1.3, e), out);
+        else if (slope < 0.3) mix3(out, C.meadow, 0.75 * (1 - smoothstep(r.plain * 0.3, r.plain * 1.1, e - r.bank)), out);
+      }
+      return out;
+    }
+
     rawHeight(x, z) {
-      let h = this.def.raw(this.N, x, z);
+      let h = this.baseHeight(x, z);
       for (const f of this.flatten) {
         const d = Math.hypot(x - f.x, z - f.z);
         if (d < f.r1) h = lerp(f.h, h, smoothstep(f.r0, f.r1, d));
@@ -294,13 +628,17 @@
       return h;
     }
 
-    generateHeights() {
+    generateHeights() { drain(this.generateHeightsSteps()); }
+
+    /** generateHeights in slices of rows (a generator), so the loader can keep the page responsive. */
+    *generateHeightsSteps() {
       const n = this.segs + 1, step = this.size / this.segs;
       this.step = step;
       const H = new Float32Array(n * n);
       for (let j = 0; j < n; j++) {
         const z = -this.half + j * step;
         for (let i = 0; i < n; i++) H[j * n + i] = this.rawHeight(-this.half + i * step, z);
+        if (j % 16 === 15) yield;
       }
       this.H = H; this.n = n;
     }
@@ -333,10 +671,23 @@
       let h = cache.get(key);
       if (h === undefined) {
         const step = FAR_SIZE / FAR_SEGS, half = FAR_SIZE / 2;
-        h = this.def.raw(this.N, -half + i * step, -half + j * step) - 1.5;
+        h = this._farBase(-half + i * step, -half + j * step) - 1.5;
         cache.set(key, h);
       }
       return h;
+    }
+
+    // Height of the coarse far mesh: the full detail where it meets the detailed grid (no cracks at
+    // the seam), and further out only the octaves its 80 m vertex spacing can show - finer ones
+    // alias into diagonal stripes along the triangles.
+    _farBase(x, z) {
+      const k = smoothstep(1800, 2800, Math.hypot(x, z));
+      const full = k < 1 ? this.baseHeight(x, z) : 0;
+      if (k <= 0) return full;
+      this.N.maxOct = 3;
+      const coarse = this.baseHeight(x, z);
+      this.N.maxOct = Infinity;
+      return full + (coarse - full) * k;
     }
 
     normalAt(x, z, out) {
@@ -347,13 +698,18 @@
       return out;
     }
 
-    _buildGrid(size, segs, heightFn, skip, offsetY) {
+    /** A grid's geometry in slices of rows (a generator returning it). */
+    *_buildGrid(size, segs, heightFn, skip, offsetY) {
       const n = segs + 1, step = size / segs, half = size / 2;
       const pos = new Float32Array(n * n * 3), nor = new Float32Array(n * n * 3), col = new Float32Array(n * n * 3);
       const hs = new Float32Array(n * n);
-      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) hs[j * n + i] = heightFn(i, j, -half + i * step, -half + j * step);
+      for (let j = 0; j < n; j++) {
+        for (let i = 0; i < n; i++) hs[j * n + i] = heightFn(i, j, -half + i * step, -half + j * step);
+        if (j % 64 === 63) yield;
+      }
       const out = [0, 0, 0];
       for (let j = 0; j < n; j++) {
+        if (j % 16 === 15) yield;
         for (let i = 0; i < n; i++) {
           const k = j * n + i, x = -half + i * step, z = -half + j * step, h = hs[k];
           const hl = hs[j * n + Math.max(0, i - 1)], hr = hs[j * n + Math.min(n - 1, i + 1)];
@@ -362,7 +718,7 @@
           const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
           pos[k * 3] = x; pos[k * 3 + 1] = h + offsetY; pos[k * 3 + 2] = z;
           nor[k * 3] = nx; nor[k * 3 + 1] = ny; nor[k * 3 + 2] = nz;
-          this.def.color(this.N, x, z, h, 1 - ny, out);
+          this.colorAt(x, z, h, 1 - ny, out);
           col[k * 3] = out[0]; col[k * 3 + 1] = out[1]; col[k * 3 + 2] = out[2];
         }
       }
@@ -383,14 +739,17 @@
       return g;
     }
 
-    buildMeshes(material) {
+    buildMeshes(material) { return drain(this.buildMeshesSteps(material)); }
+
+    /** buildMeshes in slices (a generator returning [tiles, far mesh]). */
+    *buildMeshesSteps(material) {
       const n = this.n, H = this.H;
-      const inner = this._buildGrid(this.size, this.segs, (i, j) => H[j * n + i], null, 0);
+      const inner = yield* this._buildGrid(this.size, this.segs, (i, j) => H[j * n + i], null, 0);
       const tiles = this._tiles(inner, material);
       const farSize = FAR_SIZE, farSegs = FAR_SEGS;
       const lim = this.half - 1;
-      const far = this._buildGrid(farSize, farSegs,
-        (i, j, x, z) => this.def.raw(this.N, x, z),
+      const far = yield* this._buildGrid(farSize, farSegs,
+        (i, j, x, z) => this._farBase(x, z),
         (x, z, s) => x >= -lim && x + s <= lim && z >= -lim && z + s <= lim, -1.5);
       const m2 = new THREE.Mesh(far, material);
       return [tiles, m2];
@@ -449,7 +808,14 @@
           const sx = (this.heightAt(px + e, pz) - this.heightAt(px - e, pz)) / (2 * e);
           const sz = (this.heightAt(px, pz + e) - this.heightAt(px, pz - e)) / (2 * e);
           const slope = 1 - 1 / Math.sqrt(1 + sx * sx + sz * sz);
-          const type = this.def.vegetation(this.N, px, pz, h, slope, rnd());
+          let type = this.def.vegetation(this.N, px, pz, h, slope, rnd());
+          // nothing in or on the banks of a river; trees line its floodplain
+          const rd = this.rivers.length ? this.riverDist(px, pz) : Infinity;
+          if (rd < Infinity) {
+            const r = this.rivers[0];
+            if (rd < r.bank + 2 || h < this.waterAt(px, pz) + 0.5) type = null;
+            else if (!type && slope < 0.3 && rd < r.bank + r.plain * 0.9 && rnd() < 0.3) type = this.def.riparian || 'broad';
+          }
           if (!type) continue;
           if (this._blocked(px, pz)) continue;
           list.push({ type, x: px, y: h - 0.2, z: pz, s: 0.65 + rnd() * 0.75, rot: rnd() * Math.PI * 2, c: rnd() });
@@ -467,5 +833,10 @@
     reserve(x, z, r) { (this.reserved = this.reserved || []).push({ x, z, r }); }
   }
 
-  window.QTerrain = { Terrain, MAPS, lin, CITY, cityCell };
+  /** Runs a generator to its end and returns its value (the synchronous form of a sliced job). */
+  function drain(it) {
+    for (;;) { const r = it.next(); if (r.done) return r.value; }
+  }
+
+  window.QTerrain = { Terrain, River, MAPS, lin, CITY, cityCell, drain };
 })();

@@ -3,6 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <!-- Defence in depth (GitHub Pages can't send headers): only this site's own scripts, no plugins,
+       no other origins. file: is the app's bundled copy (android_asset / the iOS bundle; the
+       WebView can read no other files). frame-ancestors can't be set from a meta tag. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; connect-src 'self' file:; media-src 'self' file: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Quadro Sim View</title>
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; touch-action: none; }
@@ -10,34 +14,6 @@
   </style>
 </head>
 <body>
-  <script>
-    // Load the simulator scripts in order, tagged with the build's asset version (?v=...) so a new
-    // release never runs against stale cached JS. Standalone debugging works without ?v.
-    (function () {
-      // Until main.js installs its own error reporting, a script that fails to load (a dropped
-      // connection) or throws while starting is reported to the app here; otherwise the app would
-      // wait for its load timeout and then blame the graphics.
-      var reported = false;
-      function report(msg) {
-        if (reported) return;
-        reported = true;
-        var s = JSON.stringify({ t: 'error', msg: msg });
-        if (window.FlutterBridge) window.FlutterBridge.postMessage(s);
-        else if (window.parent !== window) window.parent.postMessage(s, location.origin);
-      }
-      window.qsimLoadFailed = function (file) {
-        report('Could not load the simulator (' + file + '). Check your connection, then reload.');
-      };
-      window.addEventListener('error', function (e) {
-        if (!window.onerror) report('The simulator failed to start: ' + e.message);
-      });
-      var v = new URLSearchParams(location.search).get('v');
-      var files = ['three.min.js', 'noise.js', 'terrain.js', 'world.js', 'structures.js', 'drone.js', 'lessons.js', 'replay.js', 'audio.js', 'minimap.js', 'main.js'];
-      for (var i = 0; i < files.length; i++) {
-        document.write('<script src="' + files[i] + (v ? '?v=' + encodeURIComponent(v) : '') +
-          '" onerror="qsimLoadFailed(\'' + files[i] + '\')"><\/script>');
-      }
-    })();
-  </script>
+  <script src="loader.js"></script>
 </body>
 </html>

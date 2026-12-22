@@ -7,22 +7,23 @@
 (function () {
   const V3 = THREE.Vector3;
   const STRIDE = 16;
-  const RATE = 20;                 // samples per second
-  const MAX_SAMPLES = 20 * 60 * 10; // 10 minutes
+  const RATE = 20;                 // samples per second (at first: halved each time the recording fills up)
+  const MAX_SAMPLES = 20 * 60 * 10; // 10 minutes at the full rate
+  const MAX_DURATION = 3 * 3600;   // s: longer than any attempt; guards against corrupt times
 
   class Recorder {
     constructor() { this.reset(); }
-    reset() { this.data = []; this.next = 0; }
+    reset() { this.data = []; this.next = 0; this.every = 1 / RATE; }
     get length() { return this.data.length / STRIDE; }
 
     /** Adds a sample if one is due at attempt time t (s). */
-    sample(t, d, inp) { if (t >= this.next) { this._push(t, d, inp); this.next = t + 1 / RATE; } }
+    sample(t, d, inp) { if (t >= this.next) { this._push(t, d, inp); this.next = t + this.every; } }
 
     /** Forces a final sample (e.g. at the moment the lesson is completed). */
     finish(t, d, inp) { this._push(t, d, inp); }
 
     _push(t, d, inp) {
-      if (this.length >= MAX_SAMPLES) return;
+      if (this.length >= MAX_SAMPLES) this._thin();
       const R = Math.round, q = d.q, m = d.motor;
       this.data.push(R(t * 1000), R(d.pos.x * 100), R(d.pos.y * 100), R(d.pos.z * 100),
         R(q.x * 1e4), R(q.y * 1e4), R(q.z * 1e4), R(q.w * 1e4),
@@ -30,7 +31,21 @@
         R(m[0] * 100), R(m[1] * 100), R(m[2] * 100), R(m[3] * 100));
     }
 
-    toJSON() { return { v: 1, rate: RATE, stride: STRIDE, data: this.data }; }
+    /** Full: drops every other sample and halves the rate from now on, so a long attempt is
+     *  recorded to its end (the final sample matters: the finish, the ghost's last move). Both
+     *  ends of a jump (a respawn: two samples 1 ms apart) stay together. */
+    _thin() {
+      const D = this.data, n = this.length, out = [];
+      const t = (i) => D[i * STRIDE];
+      for (let i = 0; i < n; i++) {
+        const jump = (i > 0 && t(i) - t(i - 1) < 10) || (i < n - 1 && t(i + 1) - t(i) < 10);
+        if (i % 2 === 0 || i === n - 1 || jump) for (let k = 0; k < STRIDE; k++) out.push(D[i * STRIDE + k]);
+      }
+      this.data = out;
+      this.every *= 2;
+    }
+
+    toJSON() { return { v: 1, rate: Math.max(1, Math.round(1 / this.every)), stride: STRIDE, data: this.data }; }
   }
 
   /** Interpolating reader of a recording. */
@@ -44,7 +59,7 @@
       if (n > MAX_SAMPLES + 1) throw new Error('Recording too long');
       for (let i = 0; i < n * STRIDE; i++) if (!Number.isInteger(data[i])) throw new Error('Corrupt recording');
       for (let i = 1; i < n; i++) if (data[i * STRIDE] < data[(i - 1) * STRIDE]) throw new Error('Corrupt recording');
-      if (n && (data[0] < 0 || data[(n - 1) * STRIDE] > (MAX_SAMPLES / RATE + 60) * 1000)) throw new Error('Corrupt recording');
+      if (n && (data[0] < 0 || data[(n - 1) * STRIDE] > MAX_DURATION * 1000)) throw new Error('Corrupt recording');
       this.data = data;
       this.n = n;
       this.duration = this.n ? data[(this.n - 1) * STRIDE] / 1000 : 0;
@@ -97,6 +112,7 @@
       pr.blade.rotation.y += pr.dir * r * 3;
       pr.disc.material.opacity = 0.18 + 0.2 * Math.min(1, r * 2);
     }
+    if (window.QDrone.levelGimbal) window.QDrone.levelGimbal(model);
   }
 
   /** A translucent copy of the drone that flies the recorded best run on the attempt clock. */

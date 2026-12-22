@@ -66,8 +66,12 @@
       this.buzz.frequency.setTargetAtTime((base + avg * span) * 2, t, 0.02);
       this.filter.frequency.setTargetAtTime(500 + avg * 3500, t, 0.05);
       const att = isFpv ? 1 : 1 / (1 + listenerDist / 8);
-      this.master.gain.setTargetAtTime(Math.min(0.5, avg * 0.55) * att * (drone.armed || avg > 0.02 ? 1 : 0), t, 0.05);
-      const w = isFpv ? Math.min(1, airspeed / 30) : 0;
+      // a crash cuts the sound at once (the motors stop, and the FPV feed with them)
+      const live = !drone.crashed && (drone.armed || avg > 0.02);
+      this.master.gain.setTargetAtTime(live ? Math.min(0.5, avg * 0.55) * att : 0, t, drone.crashed ? 0.02 : 0.05);
+      // wind rush in the FPV view: only while flying (it rose as a crashed drone fell, and went on
+      // after the crash in a breeze, sounding like the motors still running)
+      const w = isFpv && !drone.crashed && !drone.onGround ? Math.min(1, airspeed / 30) : 0;
       this.windGain.gain.setTargetAtTime(w * w * 0.25, t, 0.1);
       this.windFilter.frequency.setTargetAtTime(300 + airspeed * 25, t, 0.1);
     }

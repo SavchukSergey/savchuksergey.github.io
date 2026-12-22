@@ -17,19 +17,20 @@
       fmax: 5.4, tau: 0.055, kq: 0.018, propR: 0.12, pitchSpeed: 22,
       cda: [0.028, 0.075, 0.028], rotorDrag: 0.04,  // ~0.45 1/s mass-normalised at hover
       cells: 3, capacity: 4.0, imax: 34.6, rint: 0.018, iidle: 0.4,
-      rateP: [7, 5, 7], rateI: [14, 8, 14], maxAngle: 35,
-      angleP: 3.6, crashSpeed: 4.5, camTilt: 0, gimbal: true, fovDiag: 84,
+      rateP: [7, 7.5, 7], rateI: [14, 12, 14], maxAngle: 35,
+      angleP: 3.6, crashSpeed: 4.5, camTilt: 0, gimbal: true, vision: true, fovDiag: 84,
       yawMax: 150,                // camera drones yaw slowly (deg/s), whatever the rate profile
       color: 0xd8dde3,
     },
     fpv: {
       name: '5" Freestyle FPV',
       mass: 0.65, arm: 0.08, I: [0.0021, 0.0038, 0.0021],
-      fmax: 12.5, tau: 0.024, kq: 0.016, propR: 0.0635, pitchSpeed: 42,
-      cda: [0.012, 0.035, 0.010], rotorDrag: 0.028,
+      fmax: 12.5, tau: 0.024, kq: 0.016, propR: 0.0635, pitchSpeed: 65, // 5x4.3 props at ~30k rpm (6S): a 35-40 m/s quad
+      cda: [0.007, 0.02, 0.006], rotorDrag: 0.016,
       cells: 6, capacity: 1.3, imax: 127, rint: 0.022, iidle: 0.6,
-      rateP: [18, 10, 18], rateI: [40, 25, 40],
+      rateP: [18, 30, 18], rateI: [40, 75, 40],
       angleP: 7, crashSpeed: 7, camTilt: 25, gimbal: false, fovDiag: 150,
+      obstacleCrash: 5,           // a carbon freestyle frame shrugs off gate and branch taps
       color: 0x2a2a2e,
     },
     whoop: {
@@ -38,8 +39,9 @@
       fmax: 4.8, tau: 0.03, kq: 0.012, propR: 0.038, pitchSpeed: 30,
       cda: [0.012, 0.03, 0.012], rotorDrag: 0.022, // ducts: ~0.7 1/s
       cells: 4, capacity: 0.85, imax: 63.7, rint: 0.025, iidle: 0.4,
-      rateP: [15, 9, 15], rateI: [32, 20, 32],
+      rateP: [15, 27, 15], rateI: [32, 60, 32],
       angleP: 6.5, crashSpeed: 6, camTilt: 15, gimbal: false, fovDiag: 150,
+      obstacleCrash: 5,           // ducted props: a whoop bounces off walls
       color: 0x355a8a, ducts: true,
     },
 
@@ -58,8 +60,8 @@
       fmax: 1.59, tau: 0.04, kq: 0.015, propR: 0.076, pitchSpeed: 31,
       cda: [0.00492, 0.02, 0.00492], rotorDrag: 0.0041,
       cells: 2, capacity: 2.59, imax: 16.1, rint: 0.03, iidle: 0.3,
-      rateP: [9, 6, 9], rateI: [18, 10, 18], maxAngle: 35,
-      angleP: 6, crashSpeed: 4, camTilt: 0, gimbal: true, fovDiag: 82, yawMax: 150,
+      rateP: [9, 9, 9], rateI: [18, 15, 18], maxAngle: 35,
+      angleP: 6, crashSpeed: 5, camTilt: 0, gimbal: true, vision: true, fovDiag: 82, yawMax: 150, // 249 g: survives a 1 m drop
       gpsMaxSpeed: 12, gpsClimbRate: 5, gpsDescentRate: 5, radioRange: 10000,
       color: 0x9aa0a8,
     },
@@ -67,10 +69,10 @@
       name: 'DJI Air 3',          // 720 g, 8" props, 4S 4241 mAh, 46 min, 21 m/s, 10 m/s climb (sport)
       mass: 0.72, arm: 0.127, I: [0.00828, 0.01493, 0.00828],
       fmax: 4.24, tau: 0.05, kq: 0.017, propR: 0.10, pitchSpeed: 35,
-      cda: [0.00732, 0.045, 0.00732], rotorDrag: 0.00854,
+      cda: [0.00732, 0.025, 0.00732], rotorDrag: 0.00854,
       cells: 4, capacity: 4.241, imax: 17.4, rint: 0.02, iidle: 0.4,
-      rateP: [7.5, 5, 7.5], rateI: [15, 8, 15], maxAngle: 35,
-      angleP: 3.8, crashSpeed: 4.5, camTilt: 0, gimbal: true, fovDiag: 82, yawMax: 150,
+      rateP: [7.5, 7.5, 7.5], rateI: [15, 12, 15], maxAngle: 35,
+      angleP: 3.8, crashSpeed: 4.5, camTilt: 0, gimbal: true, vision: true, fovDiag: 82, yawMax: 150,
       gpsMaxSpeed: 12, gpsClimbRate: 6, gpsDescentRate: 6, radioRange: 10000,
       color: 0x8c949c,
     },
@@ -78,10 +80,10 @@
       name: 'DJI Mavic 3 Pro',    // 958 g, 380 mm, 9.4" props, 4S 5000 mAh, 43 min, 21 m/s, 8 m/s climb
       mass: 0.958, arm: 0.134, I: [0.01228, 0.02213, 0.01228],
       fmax: 5.4, tau: 0.055, kq: 0.018, propR: 0.12, pitchSpeed: 33,
-      cda: [0.01024, 0.06, 0.01024], rotorDrag: 0.01152,
+      cda: [0.01024, 0.03, 0.01024], rotorDrag: 0.01152,
       cells: 4, capacity: 5.0, imax: 20.5, rint: 0.018, iidle: 0.5,
-      rateP: [10, 6, 10], rateI: [20, 10, 20], maxAngle: 35,
-      angleP: 5, crashSpeed: 4.5, camTilt: 0, gimbal: true, fovDiag: 84, yawMax: 150,
+      rateP: [10, 9, 10], rateI: [20, 15, 20], maxAngle: 35,
+      angleP: 5, crashSpeed: 4.5, camTilt: 0, gimbal: true, vision: true, fovDiag: 84, yawMax: 150,
       gpsMaxSpeed: 15, gpsClimbRate: 6, gpsDescentRate: 6, radioRange: 8000,
       color: 0x6e747b,
     },
@@ -90,10 +92,10 @@
       mass: 3.995, arm: 0.246, I: [0.17126, 0.30875, 0.17126],
       fmax: 21.56, tau: 0.07, kq: 0.045,   // 16" props: torque/thrust ratio grows with diameter
       propR: 0.21, pitchSpeed: 40,
-      cda: [0.0324, 0.1, 0.02916], rotorDrag: 0.04795,
+      cda: [0.0324, 0.05, 0.02916], rotorDrag: 0.04795,
       cells: 6, capacity: 8.56, imax: 51.3, rint: 0.012, iidle: 1.0,
-      rateP: [9, 5, 9], rateI: [18, 8, 18], maxAngle: 40, // Sport tilt, as the Inspire 2's S mode
-      angleP: 3.6, crashSpeed: 4, camTilt: 0, gimbal: true, fovDiag: 84, yawMax: 120,
+      rateP: [9, 7.5, 9], rateI: [18, 12, 18], maxAngle: 40, // Sport tilt, as the Inspire 2's S mode
+      angleP: 3.6, crashSpeed: 4, camTilt: 0, gimbal: true, vision: true, fovDiag: 84, yawMax: 120,
       gpsMaxSpeed: 14, gpsClimbRate: 8, gpsDescentRate: 8, radioRange: 8000,
       color: 0x4a4f56, gear: true,
     },
@@ -103,8 +105,9 @@
       fmax: 3.24, tau: 0.03, kq: 0.012, propR: 0.038, pitchSpeed: 60,
       cda: [0.0063, 0.018, 0.0063], rotorDrag: 0.01232,
       cells: 4, capacity: 2.15, imax: 31, rint: 0.025, iidle: 0.4,
-      rateP: [15, 9, 15], rateI: [32, 20, 32],
-      angleP: 6.5, crashSpeed: 6, camTilt: 10, gimbal: false, fovDiag: 155,
+      rateP: [15, 27, 15], rateI: [32, 60, 32],
+      angleP: 6.5, crashSpeed: 6, camTilt: 10, gimbal: false, vision: true, fovDiag: 155,
+      obstacleCrash: 4.5,         // ducted props, built to bump into things
       gpsMaxSpeed: 8, gpsClimbRate: 6, gpsDescentRate: 6, radioRange: 10000,
       color: 0x3c4046, ducts: true,
     },
@@ -114,8 +117,8 @@
       fmax: 8.77, tau: 0.026, kq: 0.016, propR: 0.067, pitchSpeed: 80,
       cda: [0.0066, 0.022, 0.0054], rotorDrag: 0.01584,
       cells: 6, capacity: 2.0, imax: 48, rint: 0.022, iidle: 0.5,
-      rateP: [16, 9, 16], rateI: [36, 22, 36],
-      angleP: 6.5, crashSpeed: 6.5, camTilt: 20, gimbal: false, fovDiag: 150,
+      rateP: [16, 27, 16], rateI: [36, 66, 36],
+      angleP: 6.5, crashSpeed: 6.5, camTilt: 20, gimbal: false, vision: true, fovDiag: 150,
       gpsMaxSpeed: 12, gpsClimbRate: 8, gpsDescentRate: 5, radioRange: 6000,
       color: 0x2c2f33,
     },
@@ -140,6 +143,15 @@
   }
 
   // Model constants shared by all presets (exported as QDrone.TUNING so the host and tests use them).
+  /** A rotor's (prop and motor bell) inertia times its top speed (kg m^2 rad/s): with
+   *  d(motor)/dt it gives the reaction torque. Top speed from the thrust, T = Ct rho n^2 D^4
+   *  (Ct ~0.1); inertia ~ 1.5e-4 * fmax * R^2 (a 5" rotor: 7.5e-6 kg m^2), or the preset's jr. */
+  function rotorJW(p) {
+    const D = 2 * p.propR, n = Math.sqrt(p.fmax / (0.1 * 1.225 * D * D * D * D));
+    const J = p.jr != null ? p.jr : 1.5e-4 * p.fmax * p.propR * p.propR;
+    return J * 2 * Math.PI * n;
+  }
+
   const TUNING = Object.freeze({
     motorIdle: 0.055,             // minimum motor command while armed (fraction of full), like dshot idle
     itermRelaxRate: 40 * DEG,     // setpoint high-pass (rad/s) above which I-term accumulation stops
@@ -149,8 +161,8 @@
                                   // angular acceleration is commanded directly, P only trims the rest
     flapAccel: 0.1,              // blade flapping: rad/s^2 of nose-up per m/s of edgewise airflow at hover thrust
     gustAccel: 0.5,               // turbulence rocks the drone: rad/s^2 per m/s of gust strength
-    obstacleCrashSpeed: 2.2,
-    steepFaceNy: 0.7,             // terrain steeper than this (normal y; ~45 deg) is hit like a wall      // side impacts with trees / walls / gates faster than this (m/s) break the drone
+    obstacleCrashSpeed: 2.2,      // side impacts with trees / walls / gates faster than this (m/s) break the drone (a preset's obstacleCrash overrides it)
+    steepFaceNy: 0.7,             // terrain steeper than this (normal y; ~45 deg) is hit like a wall
     contactStiffness: 900,        // ground spring (N/m) for a 0.65 kg drone; scaled with mass
     contactDamping: 18,           // ground damper (N s/m) for a 0.65 kg drone; scaled with mass
     contactRefMass: 0.65,
@@ -176,9 +188,9 @@
     landingSlowdown: 0.9,         // ... growing by this much per metre of height (1/s)
     gpsVelP: 2.2, gpsVelI: 0.8,   // GPS velocity loop gains (presets may override velP / velI)
     rthAlt: 30,                   // Return-to-Home altitude above the home point (m), or higher if already higher
-    rthSpeed: 10,
+    rthSpeed: 10,                 // Return-to-Home cruise speed (m/s), capped by the drone's GPS speed
     forceLandSoc: 0.08,           // camera drones land themselves below this charge (GPS mode)
-    attiTilt: 18,                 // ATTI (GPS lost): tilt (deg) at full stick, no position hold                 // Return-to-Home cruise speed (m/s), capped by the drone's GPS speed
+    attiTilt: 18,                 // ATTI (GPS lost): tilt (deg) at full stick, no position hold
     leeSlope: 0.15,               // upwind ground rising this steeply above the drone = full lee
     leeShelter: 0.7,              // fraction of the mean wind blocked in full lee
     leeGust: 0.6,                 // extra gust strength (x wind speed) in full lee
@@ -269,6 +281,10 @@
     configure(cfg) {
       this.cfg = cfg;
       this.p = Object.assign({}, presetOf(cfg.preset));
+      // DJI's flight controller (the camera drones, the trainer, and DJI's FPV drones): failsafe
+      // RTH and the critical-battery landing in every mode, not only in GPS mode
+      this.p.djiFirmware = this.p.gimbal === true || this.p.gpsMaxSpeed != null;
+      this.rotorJW = rotorJW(this.p);
       const p = this.p;
       if (cfg.camTilt != null) p.camTilt = cfg.camTilt;
       this.mode = cfg.mode || this.mode || 'angle';
@@ -308,7 +324,7 @@
       this.armed = false; this.crashed = false; this.crashReason = '';
       this.airmode = false;
       this.soc = 1.0; this.voltage = this.vref; this.current = 0; this.mah = 0;
-      this.iTerm = new V3(); this.velI = new V3(); this.altI = 0; this.spLP = new V3(); this.ff = new V3(); this.gustT = new V3(); this.gpsCmdV = new V3(); this.hdgT = null;
+      this.iTerm = new V3(); this.velI = new V3(); this.altI = 0; this.spLP = new V3(); this.ff = new V3(); this.gustT = new V3(); this.gpsCmdV = new V3(); this.hdgT = null; this.yawBraking = false;
       this.flightTime = 0; this.onGround = true; this.groundTimer = 0;
       // static friction: per ground contact, the world point where it stuck (null = not touching)
       this._anchor = Drone.CONTACTS.map(() => null);
@@ -362,9 +378,13 @@
       if (kind === 'gps' && v && this.rth) this.cancelRth();
       if (this.onEvent) this.onEvent('fail_' + kind);
     }
-    startRth() {
+    /** A camera drone flown in Angle is in ATTI: no GPS positioning (it drifts with the wind). */
+    _atti() { return this.p.gimbal === true && this.mode === 'angle'; }
+
+    /** Starts Return-to-Home; [failsafe]: the firmware's own on a lost link, in any flight mode. */
+    startRth(failsafe = false) {
       if (!this.armed || this.crashed) return 'RTH: the drone is not flying';
-      if (this.mode !== 'beginner') return 'RTH needs GPS mode';
+      if (this.mode !== 'beginner' && !failsafe) return 'RTH needs GPS mode';
       if (this.onGround) return 'RTH: already on the ground';
       if (this.fail.gps) return 'RTH needs GPS: no satellite fix';
       const alt = Math.max(TUNING.rthAlt, this.pos.y - this.home.y); // never descends first
@@ -420,7 +440,13 @@
       const yawRate = bfRate(inp.yaw, yc, ym, ex);
       const e = this._e.setFromQuaternion(this.q, 'YXZ');
       let thr;
-      const mode = this.failsafe ? 'failsafe' : this.mode;
+      // battery critical: DJI firmware lands the drone itself in every mode (in GPS mode the pilot
+      // can still steer it, below; in the others it takes over, as on a link loss)
+      if (this.p.djiFirmware && this.mode !== 'beginner' && !this.forceLand && !this.onGround && this.soc < (p.forceLandSoc ?? TUNING.forceLandSoc)) {
+        this.forceLand = true; if (this.rth) this.rth = null;
+        if (this.onEvent) this.onEvent('forceland');
+      }
+      const mode = this.failsafe || (this.forceLand && this.mode !== 'beginner') ? 'failsafe' : this.mode;
 
       if (mode === 'acro') {
         this.hdgT = null;
@@ -431,8 +457,16 @@
         // Heading hold: the target heading moves only with the yaw stick. With a plain body yaw
         // rate of zero, tilting about pitch and roll together and back turns the drone (the two
         // rotations don't commute): up to 34 deg after a full diagonal stick, with no yaw input.
-        if (this.hdgT == null || this.onGround) this.hdgT = e.y;
-        this.hdgT = wrapPi(this.hdgT - yawRate * dt);
+        // With the yaw stick in use the stick's rate rules and the heading follows the drone (a
+        // target running ahead of a drone that yaws slower than asked would wind up and swing it
+        // back on release); after a yaw it locks only once the turn has stopped, as a DJI drone's
+        // does, so the rate loop alone brakes it.
+        if (this.hdgT == null || this.onGround || yawRate !== 0) this.hdgT = e.y;
+        if (yawRate !== 0) this.yawBraking = true;
+        else if (this.yawBraking) {
+          if (Math.abs(this.w.y) > 10 * DEG) this.hdgT = e.y;
+          else this.yawBraking = false;
+        }
         this._levelRates(-stickExpo(inp.pitch) * maxA, -stickExpo(inp.roll) * maxA, this.hdgT, wt, rm);
         // heading correction fades out towards 75 deg of tilt, where the Euler heading is unreliable
         const up = this._upT.set(0, 1, 0).applyQuaternion(this.q).y;
@@ -510,7 +544,8 @@
         } else this.altHoldActive = false;
         if (mode === 'failsafe') tvy = -1.2;
         // battery critical: the drone lands itself; the pilot can still steer it (not climb)
-        if (this.soc < (p.forceLandSoc ?? TUNING.forceLandSoc) && !this.onGround && p.gimbal) {
+        // (drones whose firmware does that: the camera drones and DJI's FPV drones, not a home-built quad)
+        if (this.soc < (p.forceLandSoc ?? TUNING.forceLandSoc) && !this.onGround && p.djiFirmware) {
           if (!this.forceLand) { this.forceLand = true; if (this.rth) { this.rth = null; } if (this.onEvent) this.onEvent('forceland'); }
           tvy = Math.min(tvy, -1.5);
           this.altHoldActive = false;
@@ -529,9 +564,15 @@
           this.altI = clamp(this.altI + evy * dt * 1.5, -5, 5);
         } else { this.velI.multiplyScalar(0.98); this.altI = Math.min(this.altI, 0); }
         let ax = evx * (p.velP || TUNING.gpsVelP) + this.velI.x + ffx, az = evz * (p.velP || TUNING.gpsVelP) + this.velI.z + ffz;
-        // holding position may tilt up to the Angle-mode limit (as camera drones do against strong
-        // wind); manoeuvring stays at the gentle GPS tilt limit
-        const tiltCap = this.holdActive ? Math.max(TUNING.gpsMaxTilt, (p.maxAngle || 35) * DEG) : TUNING.gpsMaxTilt;
+        // manoeuvring stays at the gentle GPS tilt limit, but never below the tilt the wind needs
+        // (the drag of the wind on a drone holding still, as a real one estimates it) plus a margin
+        // to make headway, up to the Angle-mode limit: holding position, flying into the wind and
+        // RTH all get it, as camera drones do. A cap that dropped to the gentle limit under stick
+        // made pushing into the wind lose ground, and RTH was blown away.
+        const hardCap = Math.max(TUNING.gpsMaxTilt, (p.maxAngle || 35) * DEG);
+        const wv = Math.hypot(this.wind.x, this.wind.z);
+        const windTilt = Math.atan((p.rotorDrag * 4 * ms + 0.5 * RHO * p.cda[2] * wv) * wv / p.mass / G);
+        const tiltCap = this.holdActive ? hardCap : Math.min(hardCap, Math.max(TUNING.gpsMaxTilt, windTilt + 5 * DEG));
         const amax = G * Math.tan(tiltCap), am = Math.hypot(ax, az);
         if (am > amax) {
           // tilt-limited: the speed error can't be corrected faster, so don't wind the integrator
@@ -542,7 +583,7 @@
         const ayRaw = evy * 3.5 + this.altI, ay = clamp(ayRaw, -6, 8);
         // altitude anti-windup: don't integrate while the demand is clamped
         if (ay !== ayRaw && !landed) this.altI = altI0;
-        if (this.fail.gps) {
+        if (this.fail.gps || this._atti()) {
           // ATTI: the sticks set the tilt; no velocity or position feedback, so the drone drifts
           // with the wind and coasts on after the sticks are released (altitude hold still works)
           const am_ = G * Math.tan(TUNING.attiTilt * DEG);
@@ -608,7 +649,9 @@
       }
       if (!this.airmode || this.onGround) this.ff.set(0, 0, 0);
       const ax_ = (errx * p.rateP[0] + this.iTerm.x + this.ff.x) * pidScale;
-      const ay_ = (erry * p.rateP[1] + this.iTerm.y + this.ff.y) * pidScale;
+      // (no setpoint feed-forward on yaw: with the rotors' reaction torque a yaw command already
+      // turns the frame at once - the feed-forward only made it overshoot)
+      const ay_ = (erry * p.rateP[1] + this.iTerm.y) * pidScale;
       const az_ = (errz * p.rateP[2] + this.iTerm.z + this.ff.z) * pidScale;
       // gyroscopic feed-forward (w x Iw)
       const I = p.I, w = this.w;
@@ -681,15 +724,19 @@
       if (this.rssi <= 0 && this.armed && !this.failsafe) {
         this.failsafe = true;
         if (this.onEvent) this.onEvent('failsafe');
-        // camera drones in GPS mode fly home by themselves (close to home they just land)
-        if (this.mode === 'beginner' && !this.rth && !this.onGround && dist > 20 && !this.fail.gps) this.startRth();
+        // a drone with GPS flies home by itself (close to home it just lands): in GPS mode, and in
+        // every mode on DJI's drones; without a position fix (ATTI) it lands where it is
+        if ((this.mode === 'beginner' || this.p.djiFirmware) && !this._atti() && !this.rth && !this.onGround && dist > 20 && !this.fail.gps) this.startRth(true);
       }
-      if (this.failsafe && this.rssi > TUNING.failsafeRecoverRssi) this.failsafe = false;
+      if (this.failsafe && this.rssi > TUNING.failsafeRecoverRssi) {
+        this.failsafe = false;
+        if (this.mode !== 'beginner') this.rth = null; // link back: the pilot has the sticks again
+      }
 
       if (this.armed && !this.crashed) this._controller(dt, inp);
       else { this.motorCmd.fill(0); this.thrBase = 0; }
-      if (this.armed && this.failsafe && this.mode !== 'beginner' && this.p.gimbal !== true) {
-        // racing quads: failsafe = drop
+      if (this.armed && this.failsafe && this.mode !== 'beginner' && !this.p.djiFirmware) {
+        // home-built racing quads: failsafe = drop
         this.motorCmd.fill(0); this.armed = false;
         if (this.onEvent) this.onEvent('disarmed');
       }
@@ -762,7 +809,12 @@
         // first-order motor response (faster spin-up than spin-down under braking)
         const cmd = i === this.fail.motor ? 0 : this.motorCmd[i];
         const tau = cmd > this.motor[i] ? p.tau : p.tau * 1.3;
-        this.motor[i] += (cmd - this.motor[i]) * Math.min(1, dt / tau);
+        const dm = (cmd - this.motor[i]) * Math.min(1, dt / tau);
+        this.motor[i] += dm;
+        // rotor reaction torque: speeding a rotor up (or braking it) pushes the frame the other
+        // way, like the rotor's drag torque, J_rotor * d(omega)/dt - most of a real quad's quick
+        // yaw response and of its yaw stop (the drag torque alone made a 5" coast ~60 deg)
+        T.y += MOTORS[i][2] * this.rotorJW * vf * dm / dt;
         const r = this.motor[i] * vf;
         rsum += this.motor[i];
         let th = p.fmax * r * r;
@@ -868,7 +920,7 @@
         if (c[3] && rsum > 0.6 && this.armed) this.crash('Flipped over: props hit the ground');
       }
       // a cliff or steep slope stops the drone like a wall, not like a (belly) landing
-      if (faceHit > TUNING.obstacleCrashSpeed && !this.crashed) this.crash(`Crashed into a steep slope at ${faceHit.toFixed(1)} m/s`);
+      if (faceHit > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crash(`Crashed into a steep slope at ${faceHit.toFixed(1)} m/s`);
       if (impact > p.crashSpeed && !this.crashed) this.crash(`Hit the ${impactOn} at ${impact.toFixed(1)} m/s`);
       if (this.onGround && this.armed && !this.crashed) {
         const up = this._up.set(0, 1, 0).applyQuaternion(this.q);
@@ -894,7 +946,7 @@
           }
         } else if (vn < 0) {
           const speed = -vn;
-          if (speed > TUNING.obstacleCrashSpeed && !this.crashed) this.crash(hit.kind === 'tree' ? 'Crashed into a tree' : hit.kind === 'gate' ? 'Hit a gate' : 'Crashed into a building');
+          if (speed > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crash(hit.kind === 'tree' ? 'Crashed into a tree' : hit.kind === 'gate' ? 'Hit a gate' : 'Crashed into a building');
           // impacts bounce with a little restitution; resting/sliding contact (steep roofs, walls)
           // only cancels the approach velocity. Coulomb friction acts on the tangential velocity,
           // so the drone slides off slopes steeper than atan(mu) instead of sticking to them.
@@ -935,7 +987,7 @@
       this.q.multiply(dq).normalize();
 
       // water
-      if (this.pos.y < terrain.water + 0.05 && !this.splashed) {
+      if (this.pos.y < (terrain.waterAt ? terrain.waterAt(this.pos.x, this.pos.z) : terrain.water) + 0.05 && !this.splashed) {
         this.splashed = true; this.vel.set(0, 0, 0); this.w.set(0, 0, 0);
         this.crash('Splash! The drone fell into the water');
       }
@@ -952,68 +1004,6 @@
   // contact points: [x factor, y offset, z factor, isTop]
   Drone.CONTACTS = [[1, -0.035, 1, 0], [1, -0.035, -1, 0], [-1, -0.035, 1, 0], [-1, -0.035, -1, 0], [0, -0.04, 0, 0], [0, 0.05, 0, 1]];
 
-  // ---------------------------------------------------------------------------------------------
-  // Visual model (seen in chase / line-of-sight views)
-  function buildDroneModel(preset) {
-    const p = presetOf(preset);
-    const g = new THREE.Group();
-    const s = p.arm / 0.08;
-    const frameMat = new THREE.MeshStandardMaterial({ color: p.color, roughness: 0.5, metalness: 0.2 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x18181a, roughness: 0.6 });
-    const motorMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.3, metalness: 0.8 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.06 * s, 0.035 * s, 0.11 * s), frameMat);
-    g.add(body);
-    const top = new THREE.Mesh(new THREE.BoxGeometry(0.045 * s, 0.025 * s, 0.07 * s), dark);
-    top.position.y = 0.028 * s; g.add(top);
-    const lensMat = new THREE.MeshStandardMaterial({ color: 0x223355, metalness: 0.9, roughness: 0.1 });
-    // gimbal drones carry the camera in a gimbal under the nose; FPV drones have it on top, in front
-    const camY = p.gimbal ? -0.03 * s : 0.012 * s, camZ = p.gimbal ? -0.05 * s : -0.062 * s;
-    if (p.gimbal) {
-      const yoke = new THREE.Mesh(new THREE.BoxGeometry(0.008 * s, 0.03 * s, 0.008 * s), dark);
-      yoke.position.set(0, -0.015 * s, camZ + 0.004 * s); g.add(yoke);
-    }
-    const cam = new THREE.Mesh(new THREE.BoxGeometry(0.026 * s, 0.022 * s, 0.022 * s), dark);
-    cam.position.set(0, camY, camZ); g.add(cam);
-    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.007 * s, 0.007 * s, 0.01 * s, 12), lensMat);
-    lens.rotation.x = Math.PI / 2; lens.position.set(0, camY, camZ - 0.014 * s); g.add(lens);
-    if (p.gear) {
-      // fixed landing gear (an Inspire raises its arms in flight; kept down here)
-      for (const sx of [-1, 1]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.006 * s, 0.07 * s, 0.006 * s), frameMat);
-        leg.position.set(sx * 0.05 * s, -0.04 * s, 0); leg.rotation.z = sx * 0.35; g.add(leg);
-        const skid = new THREE.Mesh(new THREE.BoxGeometry(0.006 * s, 0.006 * s, 0.12 * s), dark);
-        skid.position.set(sx * 0.062 * s, -0.073 * s, 0); g.add(skid);
-      }
-    }
-    const props = [];
-    const propMat = new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
-    const bladeMat = new THREE.MeshStandardMaterial({ color: 0x252528, roughness: 0.5 });
-    for (let i = 0; i < 4; i++) {
-      const m = MOTORS[i];
-      const x = m[0] * p.arm, z = m[1] * p.arm;
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.014 * s, 0.008 * s, p.arm * 1.45), frameMat);
-      arm.position.set(x / 2, 0, z / 2); arm.rotation.y = Math.atan2(x, z); g.add(arm);
-      const mot = new THREE.Mesh(new THREE.CylinderGeometry(0.012 * s, 0.012 * s, 0.018 * s, 14), motorMat);
-      mot.position.set(x, 0.012 * s, z); g.add(mot);
-      const disc = new THREE.Mesh(new THREE.CircleGeometry(p.propR, 28), propMat);
-      disc.rotation.x = -Math.PI / 2; disc.position.set(x, 0.026 * s, z); g.add(disc);
-      const blade = new THREE.Mesh(new THREE.BoxGeometry(p.propR * 2, 0.002, 0.012 * s), bladeMat);
-      blade.position.set(x, 0.026 * s, z); g.add(blade);
-      if (p.ducts) {
-        const duct = new THREE.Mesh(new THREE.TorusGeometry(p.propR * 1.08, 0.006, 6, 24), frameMat);
-        duct.rotation.x = Math.PI / 2; duct.position.set(x, 0.026 * s, z); g.add(duct);
-      }
-      props.push({ disc, blade, dir: m[2] });
-    }
-    // LEDs
-    const ledF = new THREE.Mesh(new THREE.SphereGeometry(0.006 * s, 8, 6), new THREE.MeshBasicMaterial({ color: 0x40ff60 }));
-    ledF.position.set(0, 0, -0.058 * s); g.add(ledF);
-    const ledB = new THREE.Mesh(new THREE.SphereGeometry(0.008 * s, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3030 }));
-    ledB.position.set(0, 0, 0.058 * s); g.add(ledB);
-    g.traverse(o => { if (o.isMesh) o.castShadow = true; });
-    g.userData.props = props;
-    return g;
-  }
-
-  window.QDrone = { TUNING, Drone, PRESETS, buildDroneModel, presetFov, bfRate, glauertInflow };
+  // (the visual model, buildDroneModel, is in models.js)
+  window.QDrone = { TUNING, Drone, PRESETS, MOTORS, presetFov, bfRate, glauertInflow };
 })();
