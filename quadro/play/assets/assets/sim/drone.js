@@ -161,6 +161,7 @@
                                   // angular acceleration is commanded directly, P only trims the rest
     flapAccel: 0.1,              // blade flapping: rad/s^2 of nose-up per m/s of edgewise airflow at hover thrust
     gustAccel: 0.5,               // turbulence rocks the drone: rad/s^2 per m/s of gust strength
+    canopySnagSpeed: 0.6,         // coming down onto a tree's canopy faster than this (m/s) catches the props: a crash
     obstacleCrashSpeed: 2.2,      // side impacts with trees / walls / gates faster than this (m/s) break the drone (a preset's obstacleCrash overrides it)
     steepFaceNy: 0.7,             // terrain steeper than this (normal y; ~45 deg) is hit like a wall
     contactStiffness: 900,        // ground spring (N/m) for a 0.65 kg drone; scaled with mass
@@ -321,7 +322,7 @@
       this.vel.set(0, 0, 0); this.w.set(0, 0, 0);
       this.q.setFromAxisAngle(new V3(0, 1, 0), yaw || 0);
       this.motor.fill(0); this.motorCmd.fill(0);
-      this.armed = false; this.crashed = false; this.crashReason = '';
+      this.armed = false; this.crashed = false; this.crashReason = ''; this.crashKind = '';
       this.airmode = false;
       this.soc = 1.0; this.voltage = this.vref; this.current = 0; this.mah = 0;
       this.iTerm = new V3(); this.velI = new V3(); this.altI = 0; this.spLP = new V3(); this.ff = new V3(); this.gustT = new V3(); this.gpsCmdV = new V3(); this.hdgT = null; this.yawBraking = false;
@@ -358,13 +359,16 @@
     }
 
     arm(input) {
-      if (this.crashed) return 'Reset the drone first';
+      const tr = window.QI18n.t; // the player's language (i18n.js)
+      if (this.crashed) return tr('armReset');
       if (this.armed) { this.armed = false; return null; }
       const up = this._up.set(0, 1, 0).applyQuaternion(this.q);
-      if (up.y < Math.cos(25 * DEG)) return 'Cannot arm: drone is tilted';
+      if (up.y < Math.cos(25 * DEG)) return tr('armTilted');
       const thrOk = this.mode === 'beginner' ? input.throttle < 0.6 : input.throttle < 0.06;
-      if (!thrOk) return this.mode === 'beginner' ? 'Cannot arm: throttle above center' : 'Cannot arm: lower the throttle fully';
-      if (this.soc < 0.03) return 'Battery empty';
+      if (!thrOk) return tr(this.mode === 'beginner' ? 'armThrCenter' : 'armThrLow');
+      if (this.soc < 0.03) return tr('armBattery');
+      // DJI firmware only starts the motors on the ground (a drone whose motors stopped falls)
+      if (this.p.djiFirmware && !this.onGround && (this.agl ?? 0) > 1) return tr('armInAir');
       this.armed = true; this.airmode = false;
       this.iTerm.set(0, 0, 0); this.velI.set(0, 0, 0); this.altI = 0; if (this.ff) { this.ff.set(0, 0, 0); this.gustT.set(0, 0, 0); }
       return null;
@@ -383,10 +387,11 @@
 
     /** Starts Return-to-Home; [failsafe]: the firmware's own on a lost link, in any flight mode. */
     startRth(failsafe = false) {
-      if (!this.armed || this.crashed) return 'RTH: the drone is not flying';
-      if (this.mode !== 'beginner' && !failsafe) return 'RTH needs GPS mode';
-      if (this.onGround) return 'RTH: already on the ground';
-      if (this.fail.gps) return 'RTH needs GPS: no satellite fix';
+      const tr = window.QI18n.t;
+      if (!this.armed || this.crashed) return tr('rthNotFlying');
+      if (this.mode !== 'beginner' && !failsafe) return tr('rthNeedsMode');
+      if (this.onGround) return tr('rthOnGround');
+      if (this.fail.gps) return tr('rthNoFix');
       const alt = Math.max(TUNING.rthAlt, this.pos.y - this.home.y); // never descends first
       this.rth = { phase: 'climb', alt };
       this.holdActive = false; this.altHoldActive = false; this.headingHoldActive = false;
@@ -422,6 +427,14 @@
         out.vy = -(p.gpsDescentRate || TUNING.gpsDescentRate);
       }
       return out;
+    }
+
+    /// Crashes with the reason [key] of the string table (in the player's language); the key goes
+    /// to the app too, which picks its advice by it (`kind` in the telemetry).
+    crashAs(key, params) {
+      if (this.crashed) return;
+      this.crashKind = key;
+      this.crash(window.QI18n.t(key, params));
     }
 
     crash(reason) {
@@ -481,6 +494,17 @@
           if (kk > 0.5) this.hdgT = e.y; // flipping in Horizon: follow the drone instead of fighting it
         }
         thr = inp.throttle;
+        // ATTI (a camera drone in Angle): no position hold, but the barometer still keeps the
+        // climb and descent rates within the aircraft's limits
+        if (this._atti() && !this.onGround) {
+          const vf = this.voltage / this.vref, tilt = Math.max(0.5, up);
+          const thrFor = (ay) => {
+            const u = Math.sqrt(clamp(p.mass * (G + ay) / tilt / (4 * p.fmax * vf * vf), 0, 1));
+            return clamp((u - TUNING.motorIdle) / (1 - TUNING.motorIdle), 0, 1);
+          };
+          const cr = p.gpsClimbRate || TUNING.gpsClimbRate, dr = p.gpsDescentRate || TUNING.gpsDescentRate;
+          thr = clamp(thr, thrFor(clamp((-dr - this.vel.y) * 3, -6, 8)), thrFor(clamp((cr - this.vel.y) * 3, -6, 8)));
+        }
       } else {
         this.hdgT = null;
         // beginner / GPS (or failsafe = auto land)
@@ -714,7 +738,15 @@
     }
 
     // ------------------------------------------------------------------ physics step
+    /** Advances the drone by dt seconds. The model is tuned for (and integrated explicitly at)
+     *  Drone.STEP: a longer dt runs as several steps of at most that, a non-positive one is a no-op. */
     step(dt, inp) {
+      if (!(dt > 0)) return;
+      const n = Math.ceil(dt / Drone.STEP - 1e-9), h = dt / n;
+      for (let i = 0; i < n; i++) this._step(h, inp);
+    }
+
+    _step(dt, inp) {
       const p = this.p, world = this.world, terrain = world.terrain;
       if (this.splashed) return;
 
@@ -868,7 +900,7 @@
 
       // ---- ground contacts
       this.onGround = false;
-      let impact = 0, impactOn = 'ground', faceHit = 0;
+      let impact = 0, impactOn = 'ground', faceHit = 0, roofDamp = 0;
       const pts = Drone.CONTACTS, tops = world.solidTopAt ? world : null;
       const n = this._n;
       for (let k = 0; k < pts.length; k++) {
@@ -894,6 +926,9 @@
         const ms = p.mass / TUNING.contactRefMass, k_ = TUNING.contactStiffness * ms, d_ = TUNING.contactDamping * ms;
         let fn = k_ * depth - d_ * vn;
         if (fn < 0) fn = 0;
+        // the part of a roof contact's push that damps the approach: the obstacle contact below
+        // takes that approach velocity away itself, so it must not also push (a dive bounced off roofs)
+        if (on === 'roof' && vn < 0) roofDamp += Math.min(fn, -d_ * vn);
         // friction: stick-slip. Each contact is held to the point where it touched down by a stiff
         // tangential spring (plus damping on the sliding velocity); when that force would exceed
         // mu * normal force the contact slips and the anchor is dragged along. A purely viscous
@@ -917,26 +952,30 @@
         const fx = n.x * fn + ftx, fy = n.y * fn + fty, fz = n.z * fn + ftz;
         Fw.x += fx; Fw.y += fy; Fw.z += fz;
         Tw.x += rw.y * fz - rw.z * fy; Tw.y += rw.z * fx - rw.x * fz; Tw.z += rw.x * fy - rw.y * fx;
-        if (c[3] && rsum > 0.6 && this.armed) this.crash('Flipped over: props hit the ground');
+        if (c[3] && rsum > 0.6 && this.armed) this.crashAs('crashFlipped');
       }
       // a cliff or steep slope stops the drone like a wall, not like a (belly) landing
-      if (faceHit > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crash(`Crashed into a steep slope at ${faceHit.toFixed(1)} m/s`);
-      if (impact > p.crashSpeed && !this.crashed) this.crash(`Hit the ${impactOn} at ${impact.toFixed(1)} m/s`);
+      if (faceHit > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crashAs('crashSlope', { v: faceHit.toFixed(1) });
+      if (impact > p.crashSpeed && !this.crashed) this.crashAs('crashHit_' + impactOn, { v: impact.toFixed(1) });
       if (this.onGround && this.armed && !this.crashed) {
         const up = this._up.set(0, 1, 0).applyQuaternion(this.q);
-        if (up.y < 0.2 && rsum > 0.5) this.crash('Crashed: landed upside down');
+        if (up.y < 0.2 && rsum > 0.5) this.crashAs('crashUpsideDown');
       }
 
       // ---- obstacles
       const hit = world.collide(this.pos, p.arm * 1.6);
       if (hit) {
         const vn = this.vel.x * hit.nx + this.vel.y * hit.ny + this.vel.z * hit.nz;
-        const top = hit.ny > 0.7; // standing on a roof / gate top: behaves like ground
+        // standing on a roof / gate top: behaves like ground. Not a tree: the props catch in the
+        // branches, so coming down onto one is a crash unless it is a mere brush
+        const top = hit.ny > 0.7 && hit.kind !== 'tree';
+        if (hit.kind === 'tree' && hit.ny > 0.5 && vn < -TUNING.canopySnagSpeed && !this.crashed) this.crashAs('crashTreeTop');
         if (top) {
           this.onGround = true;
           if (vn < 0) {
+            Fw.y -= roofDamp;
             const what = hit.kind === 'gate' ? 'gate' : hit.kind === 'boat' ? 'deck' : 'roof';
-            if (-vn > p.crashSpeed && !this.crashed) this.crash(`Hit the ${what} at ${(-vn).toFixed(1)} m/s`);
+            if (-vn > p.crashSpeed && !this.crashed) this.crashAs('crashHit_' + what, { v: (-vn).toFixed(1) });
             // inelastic contact: cancel the approach velocity, Coulomb-like friction on the rest,
             // relative to the surface (a moving deck carries the drone along: hit.vx / hit.vz)
             this.vel.x -= vn * hit.nx; this.vel.y -= vn * hit.ny; this.vel.z -= vn * hit.nz;
@@ -946,7 +985,7 @@
           }
         } else if (vn < 0) {
           const speed = -vn;
-          if (speed > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crash(hit.kind === 'tree' ? 'Crashed into a tree' : hit.kind === 'gate' ? 'Hit a gate' : 'Crashed into a building');
+          if (speed > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crashAs(hit.kind === 'tree' ? 'crashTree' : hit.kind === 'gate' ? 'crashGate' : 'crashBuilding');
           // impacts bounce with a little restitution; resting/sliding contact (steep roofs, walls)
           // only cancels the approach velocity. Coulomb friction acts on the tangential velocity,
           // so the drone slides off slopes steeper than atan(mu) instead of sticking to them.
@@ -989,7 +1028,7 @@
       // water
       if (this.pos.y < (terrain.waterAt ? terrain.waterAt(this.pos.x, this.pos.z) : terrain.water) + 0.05 && !this.splashed) {
         this.splashed = true; this.vel.set(0, 0, 0); this.w.set(0, 0, 0);
-        this.crash('Splash! The drone fell into the water');
+        this.crashAs('crashWater');
       }
 
       if (this.armed && !this.onGround) this.flightTime += dt;
@@ -1001,6 +1040,7 @@
       let h = -e.y / DEG; if (h < 0) h += 360; return h;
     }
   }
+  Drone.STEP = 0.002; // the physics step (500 Hz)
   // contact points: [x factor, y offset, z factor, isTop]
   Drone.CONTACTS = [[1, -0.035, 1, 0], [1, -0.035, -1, 0], [-1, -0.035, 1, 0], [-1, -0.035, -1, 0], [0, -0.04, 0, 0], [0, 0.05, 0, 1]];
 

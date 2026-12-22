@@ -5,6 +5,9 @@
   const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
   const PAD_R = 2.2;    // landing pad radius (m; world.js draws it this size)
   const LOS_BACK = 6;   // the pilot stands this far behind the launch pad (m; the line-of-sight view)
+  // the player's language (i18n.js), looked up when a text is made: the language is set at 'load'
+  const tr = (key, params) => window.QI18n.t(key, params);
+  const trn = (key, n, params) => window.QI18n.plural(key, n, params);
 
   /** Standing on the ground, not sliding, within r of (x, z): the home pad by default. */
   function settledAt(d, x = d.home.x, z = d.home.z, r = PAD_R) {
@@ -96,7 +99,7 @@
     /** Called by the host every frame. A crashed drone can never satisfy an objective:
      *  until the pilot resets, the lesson reports a failure instead of evaluating `update`. */
     tick(dt, d) {
-      if (d.crashed && !this.done) return { text: 'Crashed! Press Reset to try again.', progress: this.lastProgress, failed: true };
+      if (d.crashed && !this.done) return { text: tr('crashed'), progress: this.lastProgress, failed: true };
       const st = this.update(dt, d);
       if (st) this.lastProgress = st.progress;
       return st;
@@ -120,14 +123,14 @@
     }
     reset() { super.reset(); this.acc = 0; }
     update(dt, d) {
-      if (this.done) return { text: 'Great hover! Now land gently on the pad.', progress: 1 };
-      if (!d.armed) return { text: 'Press ARM (or Space), then raise the throttle to take off', progress: this.acc / 10 };
+      if (this.done) return { text: tr('hoverDone'), progress: 1 };
+      if (!d.armed) return { text: tr('hoverArm'), progress: this.acc / 10 };
       const hd = Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z);
       const inBand = d.agl > 2 && d.agl < 5 && hd < 6;
       if (inBand) this.acc += dt;
-      if (this.acc >= 10) { this.done = true; return { text: 'Hover complete!', progress: 1, done: true }; }
-      let hint = inBand ? 'Hold it steady inside the blue band…' : d.agl <= 2 ? 'Climb into the blue band (2–5 m)' : d.agl >= 5 ? 'Too high: descend into the band' : 'Drifted away: steer back over the pad';
-      return { text: `${hint}  ${this.acc.toFixed(1)} / 10 s`, progress: this.acc / 10 };
+      if (this.acc >= 10) { this.done = true; return { text: tr('hoverComplete'), progress: 1, done: true }; }
+      let hint = tr(inBand ? 'hoverHold' : d.agl <= 2 ? 'hoverClimb' : d.agl >= 5 ? 'hoverHigh' : 'hoverDrift');
+      return { text: tr('hoverProgress', { hint, t: this.acc.toFixed(1) }), progress: this.acc / 10 };
     }
     markers() { return this.done ? [] : [[0, 0, 0]]; }
   }
@@ -142,7 +145,7 @@
     reset() { super.reset(); this.i = 0; this.landT = 0; if (this.beacons) this.beacons.forEach((b, k) => b.setState(k === 0 ? 'active' : 'idle')); }
     update(dt, d) {
       const n = this.beacons.length;
-      if (this.done) return { text: 'Course complete!', progress: 1 };
+      if (this.done) return { text: tr('wpDone'), progress: 1 };
       if (this.i < n) {
         const b = this.beacons[this.i];
         const dx = d.pos.x - b.top.x, dz = d.pos.z - b.top.z, dh = Math.hypot(dx, dz);
@@ -150,11 +153,11 @@
           b.setState('done'); this.i++;
           if (this.i < n) this.beacons[this.i].setState('active');
         }
-        return { text: `Fly to the green beacon ${this.i + 1}/${n}  (${dh.toFixed(0)} m)`, progress: this.i / (n + 1) };
+        return { text: tr('wpBeacon', { i: this.i + 1, n, d: dh.toFixed(0) }), progress: this.i / (n + 1) };
       }
       const hd = Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z);
-      if (this.held(dt, settledAt(d))) { this.done = true; return { text: 'Landed on the pad. Course complete!', progress: 1, done: true }; }
-      return { text: `Return home and land on the H pad  (${hd.toFixed(0)} m)`, progress: n / (n + 1) };
+      if (this.held(dt, settledAt(d))) { this.done = true; return { text: tr('wpLanded'), progress: 1, done: true }; }
+      return { text: tr('wpReturn', { d: hd.toFixed(0) }), progress: n / (n + 1) };
     }
     markers() {
       const m = this.beacons.map(b => [b.top.x, b.top.z, b.state === 'active' ? 0 : b.state === 'done' ? 2 : 1]);
@@ -182,13 +185,13 @@
         if (this.landT > 1.2) {
           if (dh < 2.2) {
             this.done = true;
-            this.resultText = `Perfect landing! ${(dh * 100).toFixed(0)} cm from the centre`;
+            this.resultText = tr('landPerfect', { cm: (dh * 100).toFixed(0) });
             return { text: this.resultText, progress: 1, done: true, score: dh };
           }
-          return { text: `Landed ${dh.toFixed(1)} m away. Take off and land ON the blue pad`, progress: 0.5 };
+          return { text: tr('landMissed', { d: dh.toFixed(1) }), progress: 0.5 };
         }
       } else this.landT = 0;
-      return { text: `Fly to the blue pad and land softly on it  (${dh.toFixed(0)} m)`, progress: this.left ? 0.5 : 0.1 };
+      return { text: tr('landFly', { d: dh.toFixed(0) }), progress: this.left ? 0.5 : 0.1 };
     }
     markers() { return [[this.target[0], this.target[1], this.done ? 2 : 0]]; }
   }
@@ -217,17 +220,17 @@
     reset() { super.reset(); this.acc = 0; }
     markers() { return [[this.target.x, this.target.z, this.done ? 2 : 0]]; }
     update(dt, d) {
-      if (this.done) return { text: 'Nose-in hover done! Land on the pad.', progress: 1 };
+      if (this.done) return { text: tr('noseDone'), progress: 1 };
       const [px, pz] = pilotXZ(d);
       const off = angleDiff(d.heading, bearing(d.pos.x, d.pos.z, px, pz));
       const inside = d.pos.distanceTo(this.target) < NoseIn.R, facing = off < NoseIn.MAX_OFF;
       const ok = inside && facing && !d.onGround;
       this.sphereMat.color.setHex(ok ? 0x40ff70 : 0xffd040);
       if (ok) this.acc += dt;
-      if (this.acc >= NoseIn.HOLD) { this.done = true; return { text: 'Nose-in hover complete!', progress: 1, done: true }; }
-      const hint = !d.armed ? 'ARM and take off.' : !inside ? `Fly into the yellow sphere (${d.pos.distanceTo(this.target).toFixed(0)} m).` :
-        !facing ? `Yaw until the nose points at you (${off.toFixed(0)}° off).` : 'Hold it: left and right are mirrored now…';
-      return { text: `${hint}  ${this.acc.toFixed(1)} / ${NoseIn.HOLD} s`, progress: this.acc / NoseIn.HOLD };
+      if (this.acc >= NoseIn.HOLD) { this.done = true; return { text: tr('noseComplete'), progress: 1, done: true }; }
+      const hint = !d.armed ? tr('noseArm') : !inside ? tr('noseSphere', { d: d.pos.distanceTo(this.target).toFixed(0) }) :
+        !facing ? tr('noseYaw', { deg: off.toFixed(0) }) : tr('noseHold');
+      return { text: tr('noseProgress', { hint, t: this.acc.toFixed(1), total: NoseIn.HOLD }), progress: this.acc / NoseIn.HOLD };
     }
   }
   NoseIn.R = 2.5; NoseIn.MAX_OFF = 30; NoseIn.HOLD = 10;
@@ -261,7 +264,7 @@
         this.moveT += dt;
         if (angleDiff(d.heading, bearing(0, 0, d.vel.x, d.vel.z)) < 45) this.fwdT += dt;
       }
-      const pct = `nose forward ${Math.round(this.noseFwd * 100)} %`;
+      const pct = tr('boxNoseFwd', { p: Math.round(this.noseFwd * 100) });
       if (this.i < n) {
         const b = this.beacons[this.i];
         const dh = Math.hypot(d.pos.x - b.top.x, d.pos.z - b.top.z);
@@ -269,21 +272,21 @@
           b.setState('done'); this.i++;
           if (this.i < n) this.beacons[this.i].setState('active');
         }
-        return { text: `Beacon ${Math.min(this.i + 1, n)}/${n}  (${dh.toFixed(0)} m)  ·  ${this.i ? pct : 'turn the nose towards it first'}`, progress: this.i / (n + 1) };
+        return { text: tr('boxBeacon', { i: Math.min(this.i + 1, n), n, d: dh.toFixed(0), extra: this.i ? pct : tr('boxTurnFirst') }), progress: this.i / (n + 1) };
       }
       const hd = Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z);
       if (this.held(dt, settledAt(d))) {
         const p = Math.round(this.noseFwd * 100);
         if (this.noseFwd < OrientBox.PASS) {
           this.lost = true;
-          this.resultText = `Route flown, but the nose was forward only ${p} % of the time (need ${OrientBox.PASS * 100} %). Press Reset and try again.`;
+          this.resultText = tr('boxFailed', { p, need: OrientBox.PASS * 100 });
           return { text: this.resultText, progress: 0.9, failed: true };
         }
         this.done = true;
-        this.resultText = `Box route complete: nose forward ${p} % of the time!`;
+        this.resultText = tr('boxDone', { p });
         return { text: this.resultText, progress: 1, done: true, score: p };
       }
-      return { text: `Come back and land on the H pad  (${hd.toFixed(0)} m)  ·  ${pct}`, progress: n / (n + 1) };
+      return { text: tr('boxReturn', { d: hd.toFixed(0), pct }), progress: n / (n + 1) };
     }
     markers() {
       const m = this.beacons.map(b => [b.top.x, b.top.z, b.state === 'active' ? 0 : b.state === 'done' ? 2 : 1]);
@@ -323,7 +326,7 @@
       const b = this.beacon.top, above = b.y - TerrainLesson.POLE - this.padY;
       if (this.step === 0) {
         if (alt >= TerrainLesson.ALT - 0.5) { this.step = 1; this.beacon.setState('active'); }
-        else return { text: `Take off and climb to ALT ${TerrainLesson.ALT} m (ALT ${Math.max(0, alt).toFixed(0)} m)`, progress: 0.1 };
+        else return { text: tr('terClimb', { alt: TerrainLesson.ALT, now: Math.max(0, alt).toFixed(0) }), progress: 0.1 };
       }
       if (this.step === 1) {
         const dist = Math.hypot(d.pos.x - b.x, d.pos.z - b.z);
@@ -334,20 +337,20 @@
           const rise = alt - d.agl; // how much higher the ground is here than at the pad
           const text = low
             ? rise > 3
-              ? `GND ${d.agl.toFixed(0)} m!  ALT still says ${alt.toFixed(0)} m, but the ground here is ${rise.toFixed(0)} m higher than the pad: climb`
-              : `GND ${d.agl.toFixed(0)} m: too low, climb`
-            : `Fly to the beacon on the hilltop (${dist.toFixed(0)} m). The hill is ${above.toFixed(0)} m higher than the pad: watch GND, not ALT`;
+              ? tr('terLowRise', { gnd: d.agl.toFixed(0), alt: alt.toFixed(0), rise: rise.toFixed(0) })
+              : tr('terLow', { gnd: d.agl.toFixed(0) })
+            : tr('terFly', { d: dist.toFixed(0), above: above.toFixed(0) });
           return { text, progress: 0.2 + 0.5 * (1 - Math.min(1, dist / 200)) };
         }
       }
       if (this.held(dt, settledAt(d))) {
         this.done = true;
         this.resultText = this.warned
-          ? 'Landed. Remember the hill: ALT counts from the take-off point, the ground is what GND shows.'
-          : 'Landed. You climbed over the hill in time: ALT counts from the take-off point, not the ground.';
+          ? tr('terDoneWarned')
+          : tr('terDone');
         return { text: this.resultText, progress: 1, done: true };
       }
-      return { text: `Reached the hilltop at ALT ${(b.y - d.home.y).toFixed(0)} m. Now fly home and land on the H pad  (${hd.toFixed(0)} m)`, progress: 0.8 };
+      return { text: tr('terHome', { alt: (b.y - d.home.y).toFixed(0), d: hd.toFixed(0) }), progress: 0.8 };
     }
   }
   TerrainLesson.ALT = 15; TerrainLesson.POLE = 5;
@@ -372,11 +375,11 @@
       if (this.step === 0) {
         const dist = Math.hypot(d.pos.x - b.x, d.pos.z - b.z);
         if (dist < 8 && Math.abs(d.pos.y - b.y) < 8) { this.step = 1; this.beacon.setState('done'); }
-        else return { text: `Fly out to the far beacon (${dist.toFixed(0)} m)`, progress: 0.1 };
+        else return { text: tr('rthFlyOut', { d: dist.toFixed(0) }), progress: 0.1 };
       }
       if (this.step === 1) {
         if (d.rth) { this.step = 2; this.note = ''; }
-        else return { text: this.note + (this.note ? 'Press RTH again' : 'Far from home. Press RTH (H, or the home button) and let the drone fly itself back'), progress: 0.3 };
+        else return { text: this.note + tr(this.note ? 'rthPressAgain' : 'rthPress'), progress: 0.3 };
       }
       if (this.step === 2) {
         // how far RTH itself has brought the drone home (over every try of this attempt)
@@ -384,7 +387,7 @@
         this.lastHd = d.rth ? hd : null;
         if ((d.rth && d.rth.phase === 'land') || this.lost) {
           this.lost = true; // stays failed: RTH landing and disarming must not count as the pilot's landing
-          this.resultText = 'RTH reached home before you took over. Press Reset and cancel it on the way next time.';
+          this.resultText = tr('rthLost');
           return { text: this.resultText, progress: 0.6, failed: true };
         }
         if (!d.rth) {
@@ -392,23 +395,23 @@
           else if (hd <= RthLesson.TAKEOVER) {
             // flown back by hand and RTH only switched on near home: that's not the exercise
             this.step = 1;
-            this.note = `RTH only flew it ${this.rthFlown.toFixed(0)} m: fly back out past ${RthLesson.TAKEOVER + RthLesson.MIN_RTH} m and let RTH bring it home. `;
-          } else { this.step = 1; this.note = `Cancelled ${hd.toFixed(0)} m out: too early. `; }
+            this.note = tr('rthShort', { d: this.rthFlown.toFixed(0), past: RthLesson.TAKEOVER + RthLesson.MIN_RTH });
+          } else { this.step = 1; this.note = tr('rthEarly', { d: hd.toFixed(0) }); }
         } else {
-          const ph = d.rth.phase === 'climb' ? 'climbing to RTH altitude' : `flying home (${hd.toFixed(0)} m)`;
-          const now = hd <= RthLesson.TAKEOVER ? '  →  cancel RTH now (H) and land it yourself!' : `  ·  cancel it within ${RthLesson.TAKEOVER} m of home`;
-          return { text: `RTH: ${ph}${now}`, progress: 0.5 };
+          const ph = d.rth.phase === 'climb' ? tr('rthClimb') : tr('rthHome', { d: hd.toFixed(0) });
+          const now = hd <= RthLesson.TAKEOVER ? tr('rthCancelNow') : tr('rthCancelWithin', { d: RthLesson.TAKEOVER });
+          return { text: tr('rthStatus', { phase: ph, now }), progress: 0.5 };
         }
-        if (this.step === 1) return { text: this.note + 'Press RTH again', progress: 0.3 };
+        if (this.step === 1) return { text: this.note + tr('rthPressAgain'), progress: 0.3 };
       }
       // step 3: land on the pad by hand
-      if (d.rth) { this.step = 2; return { text: 'RTH is back on: cancel it (H) and land yourself', progress: 0.5 }; }
+      if (d.rth) { this.step = 2; return { text: tr('rthBackOn'), progress: 0.5 }; }
       if (this.held(dt, settledAt(d))) {
         this.done = true;
-        this.resultText = 'Took over from RTH and landed on the pad!';
+        this.resultText = tr('rthDone');
         return { text: this.resultText, progress: 1, done: true };
       }
-      return { text: `You have control: land on the H pad  (${hd.toFixed(0)} m)`, progress: 0.8 };
+      return { text: tr('rthControl', { d: hd.toFixed(0) }), progress: 0.8 };
     }
   }
   RthLesson.TAKEOVER = 80; // cancel RTH within this distance of home (m)
@@ -450,12 +453,12 @@
         const mean = this.rs.reduce((s_, v) => s_ + v, 0) / this.rs.length;
         const sd = Math.sqrt(this.rs.reduce((s_, v) => s_ + (v - mean) * (v - mean), 0) / this.rs.length);
         this.done = true;
-        this.resultText = `Full orbit at ${mean.toFixed(0)} m, radius steady within ±${sd.toFixed(1)} m`;
+        this.resultText = tr('orbitDone', { r: mean.toFixed(0), sd: sd.toFixed(1) });
         return { text: this.resultText, progress: 1, done: true, score: sd };
       }
-      const hint = !inR ? (r < Orbit.R_MIN ? 'Too close to the mast' : `Fly to the mast: orbit it at ${Orbit.R_MIN}-${Orbit.R_MAX} m (${r.toFixed(0)} m)`) :
-        !inH ? 'Fly at 6-35 m height' : !aimed ? `Keep the camera on the mast (${off.toFixed(0)}° off)` : 'Orbiting: roll sideways and yaw together…';
-      return { text: `${hint}  ·  ${deg.toFixed(0)}° / 360°`, progress: deg / 360 };
+      const hint = !inR ? (r < Orbit.R_MIN ? tr('orbitClose') : tr('orbitFly', { min: Orbit.R_MIN, max: Orbit.R_MAX, d: r.toFixed(0) })) :
+        !inH ? tr('orbitHeight') : !aimed ? tr('orbitAim', { deg: off.toFixed(0) }) : tr('orbitGo');
+      return { text: tr('orbitProgress', { hint, deg: deg.toFixed(0) }), progress: deg / 360 };
     }
   }
   Orbit.R_MIN = 12; Orbit.R_MAX = 30; Orbit.AIM = 20;
@@ -481,29 +484,29 @@
       const at = dist < 6 && Math.abs(d.pos.y - tgt.y) < 8;
       if (this.phase === 0) {
         if (at) { this.phase = 1; this.t = 0; this.w2 = 0; this.n = 0; this.beacons[0].setState('done'); this.beacons[1].setState('active'); }
-        return { text: `${this.note}Fly to beacon A, then film the run to beacon B in one smooth move (${dist.toFixed(0)} m)`, progress: 0.1 };
+        return { text: tr('cineStart', { note: this.note, d: dist.toFixed(0) }), progress: 0.1 };
       }
       // the shot starts when the drone leaves A: a still hover there first would water the score down
       if (!this.rolling) {
         const a = this.beacons[0].top;
-        if (Math.hypot(d.pos.x - a.x, d.pos.z - a.z) < 6) return { text: 'At beacon A: start the run to B when you are ready', progress: 0.2 };
+        if (Math.hypot(d.pos.x - a.x, d.pos.z - a.z) < 6) return { text: tr('cineAtA'), progress: 0.2 };
         this.rolling = true;
       }
       this.t += dt; this.w2 += d.w.lengthSq(); this.n++;
       if (at) {
         const rms = Math.sqrt(this.w2 / this.n), v = (Cine.LEN - 12) / this.t; // timed from leaving A to reaching B (6 m zones)
         if (v < 2 || v > 10) {
-          const note = `${v.toFixed(1)} m/s on average: film at 2-10 m/s. `;
+          const note = tr('cineSpeed', { v: v.toFixed(1) });
           this.reset(); this.note = note;
-          return { text: this.note + 'Fly back to beacon A and try again', progress: 0.1 };
+          return { text: this.note + tr('cineRetry'), progress: 0.1 };
         }
         const score = Math.round(100 * Math.exp(-rms / Cine.RMS_SCALE));
         this.done = true;
-        this.resultText = `Shot complete: smoothness ${score} % at ${v.toFixed(1)} m/s`;
+        this.resultText = tr('cineDone', { s: score, v: v.toFixed(1) });
         return { text: this.resultText, progress: 1, done: true, score };
       }
       const rmsNow = this.n ? Math.sqrt(this.w2 / this.n) : 0;
-      return { text: `Rolling: smoothness ${Math.round(100 * Math.exp(-rmsNow / Cine.RMS_SCALE))} %  ·  beacon B ${dist.toFixed(0)} m`, progress: 0.2 + 0.8 * (1 - dist / Cine.LEN) };
+      return { text: tr('cineRolling', { s: Math.round(100 * Math.exp(-rmsNow / Cine.RMS_SCALE)), d: dist.toFixed(0) }), progress: 0.2 + 0.8 * (1 - dist / Cine.LEN) };
     }
   }
   Cine.LEN = 120;        // A to B (m)
@@ -530,7 +533,7 @@
     /** Extra pass condition at the landing: an error text, or null. */
     landingError(d) { return null; }
     score(d, hd) { return undefined; }
-    hint(d, hd) { return `Fly home and land on the H pad (${hd.toFixed(0)} m)`; }
+    hint(d, hd) { return tr('drillHome', { d: hd.toFixed(0) }); }
     update(dt, d) {
       if (this.done) return { text: this.resultText, progress: 1 };
       if (this.lost) return { text: this.resultText, progress: 0.9, failed: true };
@@ -538,15 +541,15 @@
       if (this.step === 0) {
         if (!this.triggered(d, hd)) {
           const b = this.beacon.top;
-          return { text: `Fly out to the beacon (${Math.hypot(d.pos.x - b.x, d.pos.z - b.z).toFixed(0)} m)`, progress: 0.1 };
+          return { text: tr('drillFlyOut', { d: Math.hypot(d.pos.x - b.x, d.pos.z - b.z).toFixed(0) }), progress: 0.1 };
         }
         this.step = 1; this.beacon.setState('done'); this.strike(d);
       }
       this.failT += dt;
       if (d.onGround && d.vel.length() < 0.3 && this.failT > 1) this.landT += dt; else this.landT = 0;
       if (this.landT > 1) {
-        const err = hd > this.pad ? `Landed ${hd.toFixed(0)} m from home, not on the pad.` : this.landingError(d);
-        if (err) { this.lost = true; this.resultText = err + ' Press Reset to try again.'; return { text: this.resultText, progress: 0.9, failed: true }; }
+        const err = hd > this.pad ? tr('drillOffPad', { d: hd.toFixed(0) }) : this.landingError(d);
+        if (err) { this.lost = true; this.resultText = tr('drillRetry', { err }); return { text: this.resultText, progress: 0.9, failed: true }; }
         const score = this.score(d, hd);
         this.done = true;
         this.resultText = this.doneText(d, hd);
@@ -561,8 +564,8 @@
     constructor(id) { super(id, [-80, -110], 3); }
     strike(d) { d.failure('gps', true); }
     score(d, hd) { return +hd.toFixed(2); }
-    hint(d, hd) { return `GPS lost! ATTI mode: no position hold, the wind pushes it. Fly it home yourself and land on the pad (${hd.toFixed(0)} m)`; }
-    doneText(d, hd) { return `Landed in ATTI ${hd.toFixed(1)} m from the centre of the pad`; }
+    hint(d, hd) { return tr('gpsHint', { d: hd.toFixed(0) }); }
+    doneText(d, hd) { return tr('gpsDone', { d: hd.toFixed(1) }); }
   }
 
   /** Battery fault: the charge drops to 30 % and drains fast; home before the forced landing.
@@ -575,10 +578,10 @@
     }
     score(d) { return Math.round(d.soc * 100); }
     hint(d, hd) {
-      return d.forceLand ? `Battery critical: it is landing itself. Steer it towards the pad (${hd.toFixed(0)} m)` :
-        `Battery fault: ${Math.round(d.soc * 100)} % and falling fast! Fly home now and land (${hd.toFixed(0)} m)`;
+      return d.forceLand ? tr('batForced', { d: hd.toFixed(0) }) :
+        tr('batFault', { p: Math.round(d.soc * 100), d: hd.toFixed(0) });
     }
-    doneText(d) { return `Home with ${Math.round(d.soc * 100)} % left`; }
+    doneText(d) { return tr('batDone', { p: Math.round(d.soc * 100) }); }
   }
   BatteryDrill.LEVEL = 0.3; // charge after the fault
   BatteryDrill.DRAIN = 0.5; // extra drain (% of the pack per second)
@@ -593,16 +596,16 @@
       if (this.step === 1 && d.fail.link && Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z) < LinkLossDrill.BACK) d.fail.link = false;
       if (this.step === 1 && !this.lost && !this.done && d.rth && d.rth.phase === 'land') {
         this.lost = true;
-        this.resultText = 'RTH landed it: once the signal is back, cancel RTH (H) and land yourself. Press Reset to try again.';
+        this.resultText = tr('linkLost');
       }
       return super.update(dt, d);
     }
     hint(d, hd) {
-      if (d.failsafe) return `Signal lost! Failsafe: Return-to-Home. Hands off, it is coming back (${hd.toFixed(0)} m)`;
-      if (d.rth) return `Signal back! Cancel RTH (H) and land on the pad yourself (${hd.toFixed(0)} m)`;
-      return `You have control: land on the H pad (${hd.toFixed(0)} m)`;
+      if (d.failsafe) return tr('linkFailsafe', { d: hd.toFixed(0) });
+      if (d.rth) return tr('linkBack', { d: hd.toFixed(0) });
+      return tr('linkControl', { d: hd.toFixed(0) });
     }
-    doneText() { return 'Kept calm through the signal loss, took over and landed'; }
+    doneText() { return tr('linkDone'); }
   }
   LinkLossDrill.AT = 150;  // the link drops this far from home (m)
   LinkLossDrill.BACK = 90; // and comes back this close
@@ -618,23 +621,23 @@
         const agl = d.agl ?? (d.pos.y - d.home.y);
         if (d.armed && !d.onGround && agl > MotorDrill.ALT) this.holdT += dt; else this.holdT = 0;
         if (this.holdT < MotorDrill.WAIT) {
-          return { text: agl > MotorDrill.ALT ? 'Hover here… when something goes wrong, DISARM at once (Space or the DISARM button)' :
-            `Climb above ${MotorDrill.ALT} m and hover (${Math.max(0, agl).toFixed(0)} m)`, progress: 0.2 };
+          return { text: agl > MotorDrill.ALT ? tr('motorHover') :
+            tr('motorClimb', { alt: MotorDrill.ALT, d: Math.max(0, agl).toFixed(0) }), progress: 0.2 };
         }
         this.failT = 0; d.failure('motor', 0);
       }
       this.failT += dt;
       if (!d.armed) {
         this.done = true;
-        this.resultText = `Disarmed ${this.failT.toFixed(2)} s after the motor failure`;
+        this.resultText = tr('motorDone', { t: this.failT.toFixed(2) });
         return { text: this.resultText, progress: 1, done: true, score: +this.failT.toFixed(2) };
       }
       if (this.failT > MotorDrill.LIMIT) {
         this.lost = true;
-        this.resultText = 'Too slow: disarm as soon as a motor fails. Press Reset to try again.';
+        this.resultText = tr('motorSlow');
         return { text: this.resultText, progress: 0.5, failed: true };
       }
-      return { text: 'MOTOR FAILURE! DISARM NOW!', progress: 0.6 };
+      return { text: tr('motorNow'), progress: 0.6 };
     }
   }
   MotorDrill.ALT = 15;   // hover above this height (m)
@@ -668,15 +671,15 @@
           this.left = false; this.landT = 0;
           if (dh < Pinpoint.PAD_R && this.touchV <= Pinpoint.MAX_TOUCH) {
             this.done = true;
-            this.resultText = `Pinpoint! ${(dh * 100).toFixed(0)} cm from the centre, touchdown ${this.touchV.toFixed(1)} m/s`;
+            this.resultText = tr('pinDone', { cm: (dh * 100).toFixed(0), v: this.touchV.toFixed(1) });
             return { text: this.resultText, progress: 1, done: true, score: dh };
           }
-          this.note = dh >= Pinpoint.PAD_R ? `Landed ${dh.toFixed(1)} m from the centre: land ON the small pad. ` :
-            `Touchdown ${this.touchV.toFixed(1)} m/s is too hard (max ${Pinpoint.MAX_TOUCH} m/s). `;
+          this.note = dh >= Pinpoint.PAD_R ? tr('pinOff', { d: dh.toFixed(1) }) :
+            tr('pinHard', { v: this.touchV.toFixed(1), max: Pinpoint.MAX_TOUCH });
         }
       } else this.landT = 0;
-      if (!this.left && this.note) return { text: this.note + 'Take off and try again', progress: 0.5 };
-      return { text: `Land on the small orange pad, slower than ${Pinpoint.MAX_TOUCH} m/s  (${dh.toFixed(dh < 10 ? 1 : 0)} m)`, progress: this.left ? 0.5 : 0.1 };
+      if (!this.left && this.note) return { text: this.note + tr('pinRetry'), progress: 0.5 };
+      return { text: tr('pinFly', { max: Pinpoint.MAX_TOUCH, d: dh.toFixed(dh < 10 ? 1 : 0) }), progress: this.left ? 0.5 : 0.1 };
     }
     markers() { return [[this.target[0], this.target[1], this.done ? 2 : 0]]; }
   }
@@ -768,12 +771,12 @@
       if (onDeck && rel < 0.3) this.landT += dt; else this.landT = 0;
       if (this.landT > 1.5) {
         this.done = true;
-        this.resultText = `Landed on the boat in ${this.time.toFixed(1)} s!`;
+        this.resultText = tr('boatDone', { t: this.time.toFixed(1) });
         return { text: this.resultText, progress: 1, done: true, score: this.time };
       }
-      if (onDeck) return { text: 'On deck: hold the throttle down and let the motors stop…', progress: 0.85 };
-      const hint = dist > 15 ? 'Fly to the boat on the lake' : 'Match its speed, then descend onto the deck';
-      return { text: `${hint}  (${dist.toFixed(0)} m)`, progress: dist > 15 ? 0.1 : 0.5 };
+      if (onDeck) return { text: tr('boatDeck'), progress: 0.85 };
+      const hint = tr(dist > 15 ? 'boatFly' : 'boatMatch');
+      return { text: tr('boatProgress', { hint, d: dist.toFixed(0) }), progress: dist > 15 ? 0.1 : 0.5 };
     }
     markers() { return [[this.boat.x, this.boat.z, this.done ? 2 : 0]]; }
   }
@@ -794,13 +797,13 @@
     reset() { super.reset(); this.acc = 0; }
     markers() { return [[this.target.x, this.target.z, this.done ? 2 : 0]]; }
     update(dt, d) {
-      if (this.done) return { text: 'Excellent control! Land when ready.', progress: 1 };
+      if (this.done) return { text: tr('angleDone'), progress: 1 };
       const inside = d.pos.distanceTo(this.target) < 1.6;
       this.sphereMat.color.setHex(inside ? 0x40ff70 : 0xffd040);
       if (inside) this.acc += dt;
-      if (this.acc >= 15) { this.done = true; return { text: 'Hold complete!', progress: 1, done: true }; }
+      if (this.acc >= 15) { this.done = true; return { text: tr('angleComplete'), progress: 1, done: true }; }
       const dist = d.pos.distanceTo(this.target);
-      return { text: inside ? `Hold position inside the sphere…  ${this.acc.toFixed(1)} / 15 s` : `Fly into the yellow sphere (${dist.toFixed(1)} m). No GPS help: correct the drift yourself!`, progress: this.acc / 15 };
+      return { text: inside ? tr('angleHold', { t: this.acc.toFixed(1) }) : tr('angleFly', { d: dist.toFixed(1) }), progress: this.acc / 15 };
     }
   }
 
@@ -908,7 +911,7 @@
           r.setState('done'); this.i++; this.started = true;
           if (this.i >= n) {
             this.done = true;
-            this.resultText = `Course finished in ${this.time.toFixed(2)} s`;
+            this.resultText = tr('ringsDone', { t: this.time.toFixed(2) });
             return { text: this.resultText, progress: 1, done: true, score: this.time };
           }
           this.rings[this.i].setState('next');
@@ -925,16 +928,16 @@
     _status(d) {
       const r = this.rings[this.i];
       const dist = d.pos.distanceTo(r.c);
-      return { text: `Gate ${this.i + 1}/${this.rings.length}   ${this.started ? this.time.toFixed(1) + ' s' : 'timer starts at gate 1'}   (${dist.toFixed(0)} m)`, progress: this.i / this.rings.length };
+      return { text: tr('ringsGate', { i: this.i + 1, n: this.rings.length, timer: this.started ? tr('ringsTime', { t: this.time.toFixed(1) }) : tr('ringsTimerHint'), d: dist.toFixed(0) }), progress: this.i / this.rings.length };
     }
   }
 
   class AcroFlip extends Lesson {
     reset() { super.reset(); this.roll = 0; this.pitch = 0; this.rollDone = false; this.pitchDone = false; this.calm = 0; this.landT = 0; }
     update(dt, d) {
-      if (this.done) return { text: 'You are an acro pilot!', progress: 1 };
+      if (this.done) return { text: tr('flipDone'), progress: 1 };
       if (!this.rollDone || !this.pitchDone) {
-        if (!d.armed) return { text: 'ARM, climb above 10 m, then flip with a quick full stick roll and pitch', progress: 0 };
+        if (!d.armed) return { text: tr('flipArm', { alt: AcroFlip.MIN_ALT }), progress: 0 };
         const wmag = d.w.length();
         if (wmag < 2) { this.calm += dt; if (this.calm > 0.4) { this.roll = 0; this.pitch = 0; } } else this.calm = 0;
         // flips only count with a safe height margin, as the lesson asks
@@ -943,14 +946,14 @@
         if (Math.abs(this.roll) > Math.PI * 2 * 0.95) { this.rollDone = true; this.roll = 0; }
         if (Math.abs(this.pitch) > Math.PI * 2 * 0.95) { this.pitchDone = true; this.pitch = 0; }
         const p = (this.rollDone ? 0.4 : 0) + (this.pitchDone ? 0.4 : 0);
-        let t = d.agl < AcroFlip.MIN_ALT ? `Climb higher than ${AcroFlip.MIN_ALT} m first (flips below don't count). ` : '';
-        t += `Roll flip ${this.rollDone ? '✔' : '✘'}   Pitch flip ${this.pitchDone ? '✔' : '✘'}`;
-        if (!this.rollDone) t += '  → flick the right stick fully sideways, release, add throttle';
-        else if (!this.pitchDone) t += '  → flick the right stick fully back, release, add throttle';
+        let t = d.agl < AcroFlip.MIN_ALT ? tr('flipLow', { alt: AcroFlip.MIN_ALT }) : '';
+        t += tr('flipMarks', { roll: this.rollDone ? '✔' : '✘', pitch: this.pitchDone ? '✔' : '✘' });
+        if (!this.rollDone) t += tr('flipRollHint');
+        else if (!this.pitchDone) t += tr('flipPitchHint');
         return { text: t, progress: p };
       }
-      if (this.held(dt, d.onGround && d.vel.length() < 0.3)) { this.done = true; return { text: 'Both flips done and landed safely!', progress: 1, done: true }; }
-      return { text: 'Both flips done! Now land safely.', progress: 0.85 };
+      if (this.held(dt, d.onGround && d.vel.length() < 0.3)) { this.done = true; return { text: tr('flipLanded'), progress: 1, done: true }; }
+      return { text: tr('flipLand'), progress: 0.85 };
     }
   }
 
@@ -1010,22 +1013,22 @@
       const list = AcroTricks.TRICKS, n = list.length;
       if (d.armed) this.time += dt;
       const t = this.det.update(dt, d);
-      if (t && !this.got[t]) { this.got[t] = true; this.last = list.find(x => x[0] === t)[1]; }
-      const count = list.filter(x => this.got[x[0]]).length;
+      if (t && !this.got[t]) { this.got[t] = true; this.last = t; }
+      const count = list.filter(x => this.got[x]).length;
       if (count >= n) {
         if (this.held(dt, d.onGround && d.vel.length() < 0.3)) {
           this.done = true;
-          this.resultText = `All ${n} tricks done and landed in ${this.time.toFixed(0)} s!`;
+          this.resultText = trn('tricksDone', n, { t: this.time.toFixed(0) });
           return { text: this.resultText, progress: 1, done: true };
         }
-        return { text: 'All tricks done! Now land safely.', progress: 0.9 };
+        return { text: tr('tricksLand'), progress: 0.9 };
       }
-      const marks = list.map(x => `${x[1]} ${this.got[x[0]] ? '✔' : '✘'}`).join('  ');
-      const head = !d.armed ? 'ARM and climb high. ' : this.last ? `${this.last}! ` : '';
+      const marks = list.map(x => `${tr('trick_' + x)} ${this.got[x] ? '✔' : '✘'}`).join('  ');
+      const head = !d.armed ? tr('tricksArm') : this.last ? tr('trickGot', { name: tr('trick_' + this.last) }) : '';
       return { text: head + marks, progress: 0.9 * count / n };
     }
   }
-  AcroTricks.TRICKS = [['powerloop', 'Power loop'], ['splits', 'Split-S'], ['matty', 'Matty flip'], ['dive', 'Dive']];
+  AcroTricks.TRICKS = ['powerloop', 'splits', 'matty', 'dive']; // names: i18n.js trick_<id>
 
   // ------------------------------------------------------------------------------------------
   // Target hunt: find the crates (small groups, scattered over the map) and touch each one with
@@ -1160,7 +1163,7 @@
           c.set(tg.pos.x, tg.pos.y + Hunt.SIZE / 2, tg.pos.z);
           if (d.pos.distanceTo(c) <= Hunt.HIT_R) return this._hit(tg, d);
         }
-        if (d.crashed) return this._lost(`Miss: drone ${this.used + 1} crashed (${d.crashReason || 'crash'})`, 1.8);
+        if (d.crashed) return this._lost(tr('huntMiss', { n: this.used + 1, reason: d.crashReason || tr('huntCrash') }), 1.8);
       }
       return this._status(d);
     }
@@ -1170,22 +1173,22 @@
       this.puff.position.set(tg.pos.x, tg.pos.y + Hunt.SIZE / 2, tg.pos.z); this.puff.visible = true; this.puffT = 0;
       if (this.hits >= this.targets.length) {
         this.used++; this.done = true;
-        this.resultText = `All ${this.hits} crates hit in ${this.time.toFixed(1)} s with ${this.used}/${this.dronesTotal} drones!`;
+        this.resultText = tr('huntDone', { hits: this.hits, t: this.time.toFixed(1), used: this.used, total: this.dronesTotal });
         return { text: this.resultText, progress: 1, done: true, score: this.time };
       }
       // the drone is spent on the hit: the next one starts from the pad straight away
       const left = this.targets.length - this.hits;
-      const st = this._lost(`HIT! ${left} crate${left === 1 ? '' : 's'} left`, 0);
+      const st = this._lost(trn('huntHit', left), 0);
       return Object.assign(st, { respawn: true });
     }
     _lost(msg, delay) {
       this.used++; this.flying = false;
       if (this.used >= this.dronesTotal) {
         this.failedAll = true;
-        this.resultText = `Out of drones: ${this.hits}/${this.targets.length} crates hit. Press Reset to try again.`;
+        this.resultText = tr('huntOut', { hits: this.hits, total: this.targets.length });
         return { text: this.resultText, progress: this.hits / this.targets.length, failed: true };
       }
-      this.msg = delay > 0 ? `${msg}. Next drone to the H pad…` : `${msg}. Next drone is ready on the H pad`; this.msgT = 3;
+      this.msg = tr(delay > 0 ? 'huntNextSoon' : 'huntNextReady', { msg }); this.msgT = 3;
       this.respawnT = delay;
       return { text: this.msg, progress: this.hits / this.targets.length };
     }
@@ -1193,9 +1196,9 @@
       const left = this.dronesTotal - this.used;
       let near = Infinity;
       for (const tg of this.targets) if (tg.alive && tg.spotted) near = Math.min(near, Math.hypot(tg.pos.x - d.pos.x, tg.pos.z - d.pos.z));
-      const where = near < Infinity ? `nearest spotted crate ${near.toFixed(0)} m` : 'search the map: crates show up within 80 m';
-      const head = this.msgT > 0 ? this.msg + '  ' : !d.armed && !this.started ? 'ARM and go hunting!  ' : '';
-      return { text: `${head}Crates ${this.hits}/${this.targets.length}  ·  drones left ${left}  ·  ${where}`, progress: this.hits / this.targets.length };
+      const where = near < Infinity ? tr('huntNearest', { d: near.toFixed(0) }) : tr('huntSearch');
+      const head = this.msgT > 0 ? this.msg + '  ' : !d.armed && !this.started ? tr('huntGo') : '';
+      return { text: tr('huntStatus', { head, hits: this.hits, total: this.targets.length, left, where }), progress: this.hits / this.targets.length };
     }
 
     _moveTargets(dt, d) {

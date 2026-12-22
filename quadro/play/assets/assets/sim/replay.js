@@ -3,10 +3,19 @@
 // A recording is a compact trajectory, not a list of inputs: replaying inputs would need a fully
 // deterministic simulator and would break whenever the physics is tuned. Each sample stores, as
 // integers, the time on the attempt clock (ms since arming), position (cm), attitude quaternion
-// (x 1e4), the pilot's sticks (x 1000; throttle 0..1) and the four motor speeds (x 100).
+// (x 1e4), the pilot's sticks (x 1000; throttle 0..1), the four motor speeds (x 100) and the
+// drone's state flags (FLAG_*: on the ground, Return-to-Home phase, failsafe) that lessons read and
+// a pose can't tell (a deck or a roof is ground too). Recordings without the flags (stride 16,
+// older versions) still play: the replay then works them out from the pose.
 (function () {
   const V3 = THREE.Vector3;
-  const STRIDE = 16;
+  const STRIDE = 17, STRIDE_NO_FLAGS = 16;
+  const FLAG_GROUND = 1, FLAG_FAILSAFE = 8, RTH_SHIFT = 1; // bits 1-2: RTH phase (0 none, 1-3)
+  const RTH_PHASES = ['climb', 'return', 'land'];
+  function flagsOf(d) {
+    const rth = d.rth ? RTH_PHASES.indexOf(d.rth.phase) + 1 : 0;
+    return (d.onGround ? FLAG_GROUND : 0) | (rth << RTH_SHIFT) | (d.failsafe ? FLAG_FAILSAFE : 0);
+  }
   const RATE = 20;                 // samples per second (at first: halved each time the recording fills up)
   const MAX_SAMPLES = 20 * 60 * 10; // 10 minutes at the full rate
   const MAX_DURATION = 3 * 3600;   // s: longer than any attempt; guards against corrupt times
@@ -17,18 +26,24 @@
     get length() { return this.data.length / STRIDE; }
 
     /** Adds a sample if one is due at attempt time t (s). */
-    sample(t, d, inp) { if (t >= this.next) { this._push(t, d, inp); this.next = t + this.every; } }
+    sample(t, d, inp) { if (t >= this.next && this._push(t, d, inp)) this.next = t + this.every; }
 
-    /** Forces a final sample (e.g. at the moment the lesson is completed). */
+    /** Forces a sample now (the moment a lesson is completed; both ends of a respawn). */
     finish(t, d, inp) { this._push(t, d, inp); }
 
+    /** Times only rise (Track refuses anything else): a sample due at the end of a frame in which
+     *  a respawn already wrote two (at t and t + 1 ms) is dropped, not stored 1 ms back in time.
+     *  True if stored. */
     _push(t, d, inp) {
+      const ms = Math.round(t * 1000), n = this.data.length;
+      if (n && ms <= this.data[n - STRIDE]) return false;
       if (this.length >= MAX_SAMPLES) this._thin();
       const R = Math.round, q = d.q, m = d.motor;
-      this.data.push(R(t * 1000), R(d.pos.x * 100), R(d.pos.y * 100), R(d.pos.z * 100),
+      this.data.push(ms, R(d.pos.x * 100), R(d.pos.y * 100), R(d.pos.z * 100),
         R(q.x * 1e4), R(q.y * 1e4), R(q.z * 1e4), R(q.w * 1e4),
         R(inp.roll * 1000), R(inp.pitch * 1000), R(inp.yaw * 1000), R(inp.throttle * 1000),
-        R(m[0] * 100), R(m[1] * 100), R(m[2] * 100), R(m[3] * 100));
+        R(m[0] * 100), R(m[1] * 100), R(m[2] * 100), R(m[3] * 100), flagsOf(d));
+      return true;
     }
 
     /** Full: drops every other sample and halves the rate from now on, so a long attempt is
@@ -52,23 +67,25 @@
   class Track {
     constructor(rec) {
       const data = rec && Array.isArray(rec.data) ? rec.data : [];
-      if (rec && rec.stride && rec.stride !== STRIDE) throw new Error('Unsupported recording format');
+      const stride = rec && rec.stride ? rec.stride : STRIDE_NO_FLAGS;
+      if (stride !== STRIDE && stride !== STRIDE_NO_FLAGS) throw new Error(window.QI18n.t('replayFormat'));
       // stored data: integers, times rising, at most the recorder's maximum length. A corrupt time
       // (e.g. 2^31 ms) would otherwise make a seek re-run the lesson for 1e8 ticks.
-      const n = Math.floor(data.length / STRIDE);
-      if (n > MAX_SAMPLES + 1) throw new Error('Recording too long');
-      for (let i = 0; i < n * STRIDE; i++) if (!Number.isInteger(data[i])) throw new Error('Corrupt recording');
-      for (let i = 1; i < n; i++) if (data[i * STRIDE] < data[(i - 1) * STRIDE]) throw new Error('Corrupt recording');
-      if (n && (data[0] < 0 || data[(n - 1) * STRIDE] > MAX_DURATION * 1000)) throw new Error('Corrupt recording');
+      const n = Math.floor(data.length / stride);
+      if (n > MAX_SAMPLES + 1) throw new Error(window.QI18n.t('replayLong'));
+      for (let i = 0; i < n * stride; i++) if (!Number.isInteger(data[i])) throw new Error(window.QI18n.t('replayCorrupt'));
+      for (let i = 1; i < n; i++) if (data[i * stride] < data[(i - 1) * stride]) throw new Error(window.QI18n.t('replayCorrupt'));
+      if (n && (data[0] < 0 || data[(n - 1) * stride] > MAX_DURATION * 1000)) throw new Error(window.QI18n.t('replayCorrupt'));
       this.data = data;
       this.n = n;
-      this.duration = this.n ? data[(this.n - 1) * STRIDE] / 1000 : 0;
+      this.stride = stride;
+      this.duration = this.n ? data[(this.n - 1) * stride] / 1000 : 0;
       this._qa = new THREE.Quaternion(); this._qb = new THREE.Quaternion(); this._dq = new THREE.Quaternion();
     }
 
     /** Fills `out` ({pos, q, vel, inp[4], mot[4]}) with the state at time t (s), clamped to the track. */
     sample(t, out) {
-      const D = this.data, n = this.n;
+      const D = this.data, n = this.n, STRIDE = this.stride;
       if (!n) return out;
       const ms = t * 1000;
       // binary search for the last sample at or before t
@@ -83,6 +100,8 @@
       this._qb.set(D[b + 4], D[b + 5], D[b + 6], D[b + 7]).normalize();
       out.q.copy(this._qa).slerp(this._qb, f);
       for (let i = 0; i < 4; i++) { out.inp[i] = L(8 + i, 1000); out.mot[i] = L(12 + i, 100); }
+      // the state at the sample at or before t (flags don't interpolate); -1: not recorded
+      out.flags = STRIDE > 16 ? D[(ms >= tb ? b : a) + 16] : -1;
       if (tb > ta) out.vel.set((D[b + 1] - D[a + 1]) / (tb - ta) * 10, (D[b + 2] - D[a + 2]) / (tb - ta) * 10, (D[b + 3] - D[a + 3]) / (tb - ta) * 10);
       else out.vel.set(0, 0, 0);
       // body rates (rad/s, body frame) from the attitude change across the segment: lessons that
@@ -100,7 +119,19 @@
     }
   }
 
-  function makeSample() { return { pos: new V3(), q: new THREE.Quaternion(), vel: new V3(), w: new V3(), inp: [0, 0, 0, 0], mot: [0, 0, 0, 0] }; }
+  function makeSample() { return { pos: new V3(), q: new THREE.Quaternion(), vel: new V3(), w: new V3(), inp: [0, 0, 0, 0], mot: [0, 0, 0, 0], flags: -1 }; }
+
+  /** Puts recorded flags (Track.sample's `flags`) back on a drone; false if there are none. */
+  function applyFlags(d, flags) {
+    if (!(flags >= 0)) return false;
+    d.onGround = (flags & FLAG_GROUND) !== 0;
+    d.failsafe = (flags & FLAG_FAILSAFE) !== 0;
+    const phase = RTH_PHASES[((flags >> RTH_SHIFT) & 3) - 1];
+    if (!phase) d.rth = null;
+    else if (d.rth) d.rth.phase = phase;
+    else d.rth = { phase, alt: 0 };
+    return true;
+  }
 
   /** Spins the props of a model built by QDrone.buildDroneModel for the given motor speeds. */
   function animateProps(model, motors) {
@@ -148,5 +179,5 @@
     }
   }
 
-  window.QReplay = { Recorder, Track, Ghost, makeSample, animateProps, STRIDE, RATE };
+  window.QReplay = { Recorder, Track, Ghost, makeSample, animateProps, applyFlags, flagsOf, STRIDE, RATE };
 })();

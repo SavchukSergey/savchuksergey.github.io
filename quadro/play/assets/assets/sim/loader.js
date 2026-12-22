@@ -18,13 +18,14 @@
     var el = e.target;
     if (el && el.tagName === 'SCRIPT') {
       var file = (el.getAttribute('src') || '').split('?')[0];
-      report('Could not load the simulator (' + file + '). Check your connection, then reload.');
+      // the language: i18n.js (loaded first) takes it from the page's ?lang=; English without it
+      report(window.QI18n ? window.QI18n.t('loadScript', { file: file }) : 'Could not load the simulator (' + file + '). Check your connection, then reload.');
     } else if (!window.onerror) {
-      report('The simulator failed to start: ' + e.message);
+      report(window.QI18n ? window.QI18n.t('startFailed', { err: e.message }) : 'The simulator failed to start: ' + e.message);
     }
   }, true);
   var v = new URLSearchParams(location.search).get('v');
-  var files = ['three.min.js', 'noise.js', 'terrain.js', 'world.js', 'structures.js', 'drone.js', 'models.js', 'lessons.js', 'replay.js', 'audio.js', 'minimap.js', 'main.js'];
+  var files = ['i18n.js', 'three.min.js', 'noise.js', 'terrain.js', 'world.js', 'structures.js', 'drone.js', 'models.js', 'lessons.js', 'replay.js', 'audio.js', 'minimap.js', 'main.js'];
   // document.write from this parser-blocking script: the files run in order, before the page ends
   for (var i = 0; i < files.length; i++) {
     document.write('<script src="' + files[i] + (v ? '?v=' + encodeURIComponent(v) : '') + '"><\/script>');

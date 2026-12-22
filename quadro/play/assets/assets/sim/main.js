@@ -58,7 +58,7 @@
       e.preventDefault(); // allows a restore
       state.gfxLost = true;
       audio.silence();
-      reportError('The device reset its 3D graphics: the flight is frozen until they come back. If nothing happens, exit and start again.');
+      reportError(window.QI18n.t('gfxLost'));
     });
     renderer.domElement.addEventListener('webglcontextrestored', () => { state.gfxLost = false; state.last = performance.now(); });
     camera.near = 0.05;
@@ -195,6 +195,9 @@
   /** The flight screen is gone: stop the frame loop and give the GPU context back now, rather
    *  than whenever the page (an iframe, a WebView) is collected - a browser allows only a few
    *  live contexts, and the next flight would make another. */
+  /** Thrown out of the load when the screen was disposed meanwhile. */
+  const DISPOSED = { disposed: true };
+
   function dispose() {
     if (state.disposed) return;
     state.disposed = true; state.paused = true; state.loaded = false;
@@ -211,7 +214,7 @@
     if (state.ghost) { state.ghost.dispose(state.scene); state.ghost = null; }
     if (!rec) return;
     try { state.ghost = new window.QReplay.Ghost(state.scene, rec, buildDroneModel); }
-    catch (e) { console.error(e); send({ t: 'error', msg: 'Could not load the best-run ghost: ' + e.message }); }
+    catch (e) { console.error(e); send({ t: 'error', msg: window.QI18n.t('ghostError', { err: e.message }) }); }
   }
 
   /** {v: 'play'|'pause'|'toggle'}, {seek: seconds}, {speed: factor} */
@@ -268,7 +271,11 @@
     d.pos.copy(s.pos); d.q.copy(s.q); d.vel.copy(s.vel); d.w.copy(s.w);
     for (let i = 0; i < 4; i++) d.motor[i] = s.mot[i];
     d.agl = d.pos.y - state.world.terrain.heightAt(d.pos.x, d.pos.z);
-    d.onGround = d.agl < 0.12 && Math.abs(d.vel.y) < 0.3;
+    // the recorded state (on a deck or a roof too, RTH, failsafe); an older recording: the pose
+    if (!window.QReplay.applyFlags(d, s.flags)) {
+      d.onGround = d.agl < 0.12 && Math.abs(d.vel.y) < 0.3;
+      d.rth = null; d.failsafe = false;
+    }
     d.armed = t < r.track.duration || d.motor.some((v) => v > 0.06);
     d.crashed = false;
     state.input.roll = s.inp[0]; state.input.pitch = s.inp[1]; state.input.yaw = s.inp[2]; state.input.throttle = s.inp[3];
@@ -324,15 +331,15 @@
     send({ t: 'event', e: 'respawn' });
   }
 
-  const EVENT_MSG = {
-    failsafe: 'Signal lost! Failsafe', autodisarm: 'Landed: motors disarmed', disarmed: 'Disarmed',
-    rth: 'Returning home', rthland: 'Home: landing', rthcancel: 'RTH cancelled: you have control',
-  };
+  /** The text of a drone event (i18n.js event_<e>), or '' for one without. */
+  const EVENT_MSG = ['failsafe', 'autodisarm', 'disarmed', 'rth', 'rthland', 'rthcancel'];
+  const eventMsg = (e) => (EVENT_MSG.includes(e) ? window.QI18n.t('event_' + e) : '');
 
   function load(m) {
     // One world per page: a duplicate 'load' would build a second scene and leak the first.
     if (state.loading || state.loaded) { console.warn('sim: ignoring duplicate load'); return; }
     state.loading = true;
+    window.QI18n.setLang(m.lang); // the app's language for everything the simulator says
     // ids index tables: only known ones (an id like 'constructor' would find Object.prototype's)
     state.quality = ['low', 'medium', 'high'].includes(m.quality) ? m.quality : 'high';
     const mapId = typeof m.map === 'string' && Object.prototype.hasOwnProperty.call(window.QTerrain.MAPS, m.map) ? m.map : 'hills';
@@ -344,18 +351,19 @@
       // app wait for its load timeout
       console.error(e);
       state.loading = false;
-      send({ t: 'error', msg: '3D graphics (WebGL) could not be started on this device. Close other apps or restart the device, then try again.' });
+      send({ t: 'error', msg: window.QI18n.t('noWebgl') });
       return;
     }
     perfInit(m.perf);
     resize();
     renderer.shadowMap.enabled = state.quality !== 'low';
-    send({ t: 'loading', msg: 'Generating terrain…' });
+    send({ t: 'loading', msg: window.QI18n.t('loadTerrain') });
     const tLoad = performance.now();
     // Built in steps with a pause between them, so the app can show each step on a progress
     // bar (one blocking build left the loading screen frozen for seconds on a slow tablet).
     const progress = (msg, p) => send({ t: 'loading', msg, p: Math.round(p * 1000) / 1000 });
-    const yieldUi = () => new Promise((r) => setTimeout(r, 16));
+    // every pause of the load is also where it stops once the flight screen has gone (dispose)
+    const yieldUi = () => new Promise((r, j) => setTimeout(() => (state.disposed ? j(DISPOSED) : r()), 16));
     // a long step comes as an iterator of slices: work ~40 ms at a time, then let the page (and,
     // on the web, the app around this frame, which shares its thread) breathe
     const sliced = async (it) => {
@@ -389,7 +397,7 @@
         const drone = new Drone(world, state.cfg);
         drone.onCrash = (reason) => send({ t: 'event', e: 'crash', msg: reason });
         // a replay re-runs the lesson, which may strike failures again: no messages for those
-        drone.onEvent = (e) => { if (!state.replay) send({ t: 'event', e, msg: EVENT_MSG[e] || '' }); };
+        drone.onEvent = (e) => { if (!state.replay) send({ t: 'event', e, msg: eventMsg(e) }); };
         const model = buildDroneModel(state.cfg.preset || 'fpv');
         scene.add(model);
         Object.assign(state, { scene, world, drone, model, lesson, view: VIEWS.includes(m.view) ? m.view : 'fpv' });
@@ -397,33 +405,35 @@
         resetDrone();
         if (m.replay) {
           const track = new window.QReplay.Track(m.replay);
-          if (!track.n) throw new Error('The recording is empty');
+          if (!track.n) throw new Error(window.QI18n.t('replayEmpty'));
           state.replay = { track, t: 0, speed: 1, playing: false, s: window.QReplay.makeSample() };
           seekReplay(0);
         }
-        progress('Preparing graphics…', 0.72);
+        progress(window.QI18n.t('loadGraphics'), 0.72);
         await yieldUi();
         let tc = performance.now();
         renderer.compile(scene, camera);
         const tCompile = performance.now() - tc;
         // minimap: rendered while the loading screen is still up, so it doesn't stall the first
         // flying frames (it used to be drawn right after 'loaded')
-        progress('Drawing the map…', 0.85);
+        progress(window.QI18n.t('loadMap'), 0.85);
         await yieldUi();
         tc = performance.now();
         try {
           const px = state.quality === 'low' ? 512 : 768;
           const img = await sliced(window.QMinimap.renderMinimapSteps(world, px));
           send({ t: 'minimap', img, size: world.terrain.size, range: drone.radioRange });
-        } catch (e) { console.error(e); }
+        } catch (e) { if (e === DISPOSED) throw e; console.error(e); }
         const T = world.timings;
         perf.load = `heights ${T.heights} terrain ${T.terrain} trees ${T.trees} shaders ${Math.round(tCompile)} ` +
           `minimap ${Math.round(performance.now() - tc)}  total ${Math.round(performance.now() - tLoad)}  (page ${Math.round(tLoad)})`;
         console.log('loaded in', Math.round(performance.now() - tLoad), 'ms', JSON.stringify(T));
+        if (state.disposed) return;
         state.loaded = true;
-        progress('Ready', 1);
+        progress(window.QI18n.t('loadReady'), 1);
         send({ t: 'loaded', map: world.def.name, trees: world.treeCount });
       } catch (e) {
+        if (e === DISPOSED) return; // nobody is waiting for this world any more
         console.error(e);
         reportError(String(e && e.stack || e));
       } finally {
@@ -495,6 +505,16 @@
       camera.fov = Math.max(35, Math.min(55, 55 - (dist - 20) * 0.15));
     }
     state.losView = state.view === 'los';
+    if (!embedded && state.shot) {
+      // standalone ?shot=1: a still of the map for the Free flight picker, from behind and above the pad
+      tmpE.setFromQuaternion(d.q, 'YXZ');
+      const yaw = tmpE.y, sx = Math.sin(yaw), cz = Math.cos(yaw);
+      const indoor = d.world.def && d.world.def.indoor, back = indoor ? 5 : 16; // (the hall's wall is 8 m behind the pad)
+      const hx = d.home.x + sx * back, hz = d.home.z + cz * back;
+      camera.position.set(hx, Math.max(d.pos.y, d.world.terrain.heightAt(hx, hz)) + (indoor ? 6 : 9), hz);
+      camera.lookAt(d.home.x - sx * 30, d.pos.y, d.home.z - cz * 30);
+      camera.fov = 60;
+    }
     camera.updateProjectionMatrix();
   }
 
@@ -586,6 +606,10 @@ load ms  ${perf.load}` : '');
     const st = state.lesson.tick(LESSON_DT, d);
     if (!st) return;
     state.lst = st;
+    // a target struck (target hunt): the app gives the controller a jolt
+    const hits = state.lesson.hits | 0;
+    if (hits > (state.hitsSeen | 0) && !state.replay) send({ t: 'event', e: 'hit' });
+    state.hitsSeen = hits;
     if (state.lessonDone) return; // (it keeps ticking: some lessons animate on)
     // lessons with several sorties (target hunt) put a fresh drone back on the pad themselves
     if (st.respawn) {
@@ -717,7 +741,7 @@ load ms  ${perf.load}` : '');
         // a replay has no battery or flight clock (the recording holds poses, sticks and motors):
         // its timer is the attempt clock
         ft: +(state.replay ? state.attemptT : d.flightTime).toFixed(1), hdg: Math.round(d.heading), pitch: Math.round(tmpE.x / DEG), roll: Math.round(-tmpE.z / DEG),
-        crashed: d.crashed, reason: d.crashReason, view: state.view, fps: Math.round(state.fps), res: +(renderer.getPixelRatio()).toFixed(2), sh: renderer.shadowMap.enabled, fs: d.failsafe, vrs: +(d.vrs || 0).toFixed(2),
+        crashed: d.crashed, reason: d.crashReason, kind: d.crashKind, view: state.view, fps: Math.round(state.fps), res: +(renderer.getPixelRatio()).toFixed(2), sh: renderer.shadowMap.enabled, fs: d.failsafe, vrs: +(d.vrs || 0).toFixed(2),
         wind: +d.wind.length().toFixed(1), wdir: windFrom(d.wind), ground: d.onGround, rth: d.rth ? d.rth.phase : undefined,
         nogps: d.fail.gps || undefined, mout: d.fail.motor >= 0 || undefined, fland: d.forceLand || undefined,
         mot: d.motor.map(v => +v.toFixed(3)), // actual motor speeds 0..1, Betaflight order M1..M4
@@ -736,6 +760,7 @@ load ms  ${perf.load}` : '');
   // ------------------------------------------------------------------ standalone debug mode
   if (!embedded) {
     const params = new URLSearchParams(location.search);
+    state.shot = params.get('shot') === '1';
     const keys = new Set();
     window.addEventListener('keydown', (e) => {
       keys.add(e.code);

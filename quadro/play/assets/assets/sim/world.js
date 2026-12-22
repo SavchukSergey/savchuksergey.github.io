@@ -204,6 +204,7 @@
      *  (ms per key) end up in this.timings for the performance readout. */
     buildSteps(lesson) {
       const T = this.timings = {};
+      const tr = window.QI18n.t; // step labels in the player's language (i18n.js)
       // run(): does the step, or (for the long ones, generator functions) returns an iterator the
       // loader drives in slices; T[key] counts only the time spent working
       const step = (key, label, weight, fn) => ({ key, label, weight, run: () => {
@@ -213,21 +214,21 @@
         return r && typeof r.next === 'function' ? { next: () => timed(() => r.next()) } : null;
       } });
       return [
-        step('setup', 'Placing buildings…', 1, () => {
+        step('setup', tr('loadBuildings'), 1, () => {
           const terrain = this.terrain = new Terrain(this.opts.map, this.quality);
           this.def = terrain.def;
           this.rnd = mulberry32(this.def.seed + 99);
           this.buildingSites = this._chooseBuildingSites(this.def.buildings || 0);
           if (lesson && lesson.prepare) lesson.prepare(this);
         }),
-        step('heights', 'Generating terrain…', 25, () => this.terrain.generateHeightsSteps()),
-        step('terrain', 'Building the landscape…', 20, () => { this._setupAtmosphere(); return this._setupTerrain(); }),
-        step('objects', 'Adding water and buildings…', 3, () => {
+        step('heights', tr('loadTerrain'), 25, () => this.terrain.generateHeightsSteps()),
+        step('terrain', tr('loadLandscape'), 20, () => { this._setupAtmosphere(); return this._setupTerrain(); }),
+        step('objects', tr('loadObjects'), 3, () => {
           this._setupWater(); this._setupBuildings();
           if (this.def.structures) window.QStructures.build(this, this.def.structures);
           this._setupPad(0, 0, '#ffb020'); this._setupCones();
         }),
-        step('trees', 'Planting trees…', 12, () => this._setupVegetation()),
+        step('trees', tr('loadTrees'), 12, () => this._setupVegetation()),
       ];
     }
 
@@ -731,17 +732,34 @@
           const dh = Math.hypot(dx, dz);
           let allowed = sh.trunk * s;
           if (sh.cr > 0 && dy > sh.cb * s) {
-            if (sh.cone) allowed = Math.max(allowed, sh.cr * s * (1 - (dy - sh.cb * s) / ((sh.top - sh.cb) * s)));
+            // in the canopy's height band the trunk is inside it; above the canopy there is none
+            let c;
+            if (sh.cone) c = sh.cr * s * (1 - (dy - sh.cb * s) / ((sh.top - sh.cb) * s));
             else {
               const ey = (dy - sh.cy * s) / (2.3 * s);
-              const k = 1 - ey * ey;
-              if (k > 0) allowed = Math.max(allowed, sh.cr * s * Math.sqrt(k));
+              c = 1 - ey * ey > 0 ? sh.cr * s * Math.sqrt(1 - ey * ey) : 0;
             }
+            allowed = c > 0 ? Math.max(allowed, c) : 0;
           }
           if (dh < allowed + radius) {
-            const inv = dh > 1e-4 ? 1 / dh : 0;
+            // out sideways (right on the axis: any side), unless the canopy's top is the nearer
+            // way out: then up and out along its slope, as off a roof, so a drone coming down onto
+            // a tree meets it instead of sinking through to the trunk
+            const hDepth = allowed + radius - dh;
+            let nx = dh > 1e-4 ? dx / dh : 1, nz = dh > 1e-4 ? dz / dh : 0, ny = 0, depth = hDepth;
+            const R = sh.cr * s;
+            if (R > 0 && dy > sh.cb * s && dh < R) {
+              const top = sh.cone ? (sh.cb + (sh.top - sh.cb) * (1 - dh / R)) * s : sh.cy * s + 2.3 * s * Math.sqrt(1 - (dh / R) * (dh / R));
+              const v = top + radius - dy; // how far up the canopy's surface is
+              if (v <= 0) continue; // above the canopy here (over its tip): clear of it
+              {
+                // the surface near this point as the plane through both ways out: its normal and distance
+                const L = Math.hypot(hDepth, v);
+                nx *= v / L; nz *= v / L; ny = hDepth / L; depth = hDepth * v / L;
+              }
+            }
             const h = this._hit; // scratch: no allocation at 500 Hz
-            h.kind = 'tree'; h.nx = dx * inv; h.ny = 0; h.nz = dz * inv; h.depth = allowed + radius - dh;
+            h.kind = 'tree'; h.nx = nx; h.ny = ny; h.nz = nz; h.depth = depth;
             return h;
           }
         }
