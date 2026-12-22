@@ -185,6 +185,518 @@
     markers() { return [[this.target[0], this.target[1], this.done ? 2 : 0]]; }
   }
 
+  // ------------------------------------------------------------------------------------------
+  // Orientation: flying while seen from the ground, with the nose pointing at the pilot or along the
+  // path. Both start in the line-of-sight view (the app sets it).
+  const DEGR = 180 / Math.PI;
+  /** Pilot's eye position (x, z): as the line-of-sight camera, LOS_BACK m behind the launch pad. */
+  function pilotXZ(d) { const y = d.homeYaw || 0; return [d.home.x + Math.sin(y) * 6, d.home.z + Math.cos(y) * 6]; }
+  /** Compass bearing (deg) from (x1, z1) towards (x2, z2). */
+  function bearing(x1, z1, x2, z2) { return (Math.atan2(x2 - x1, -(z2 - z1)) * DEGR + 360) % 360; }
+  function angleDiff(a, b) { return Math.abs(((a - b) % 360 + 540) % 360 - 180); }
+
+  /** Nose-in hover: hold the drone in a sphere in front of the pilot, facing them, for 10 s. Every
+   *  control feels mirrored: right stick right moves the drone to the pilot's left. */
+  class NoseIn extends Lesson {
+    build(world) {
+      const y = world.terrain.heightAt(0, -12);
+      this.target = new V3(0, y + 4, -12);
+      this.sphereMat = glowMat(0xffd040, 0.18);
+      const sphere = new THREE.Mesh(new THREE.SphereGeometry(NoseIn.R, 24, 16), this.sphereMat);
+      sphere.position.copy(this.target); world.scene.add(sphere);
+      this.reset();
+    }
+    reset() { super.reset(); this.acc = 0; }
+    markers() { return [[this.target.x, this.target.z, this.done ? 2 : 0]]; }
+    update(dt, d) {
+      if (this.done) return { text: 'Nose-in hover done! Land on the pad.', progress: 1 };
+      const [px, pz] = pilotXZ(d);
+      const off = angleDiff(d.heading, bearing(d.pos.x, d.pos.z, px, pz));
+      const inside = d.pos.distanceTo(this.target) < NoseIn.R, facing = off < NoseIn.MAX_OFF;
+      const ok = inside && facing && !d.onGround;
+      this.sphereMat.color.setHex(ok ? 0x40ff70 : 0xffd040);
+      if (ok) this.acc += dt;
+      if (this.acc >= NoseIn.HOLD) { this.done = true; return { text: 'Nose-in hover complete!', progress: 1, done: true }; }
+      const hint = !d.armed ? 'ARM and take off.' : !inside ? `Fly into the yellow sphere (${d.pos.distanceTo(this.target).toFixed(0)} m).` :
+        !facing ? `Yaw until the nose points at you (${off.toFixed(0)}° off).` : 'Hold it: left and right are mirrored now…';
+      return { text: `${hint}  ${this.acc.toFixed(1)} / ${NoseIn.HOLD} s`, progress: this.acc / NoseIn.HOLD };
+    }
+  }
+  NoseIn.R = 2.5; NoseIn.MAX_OFF = 30; NoseIn.HOLD = 10;
+
+  /** Box route: four beacons in a square in front of the pilot, flown with the nose pointing where
+   *  the drone goes (one leg comes straight back towards the pilot), then land on the pad. Scored
+   *  by how much of the time the nose was forward; under 70 % the route has to be flown again. */
+  class OrientBox extends Lesson {
+    constructor(id) { super(id); this.pts = [[-20, -15], [-20, -55], [20, -55], [20, -15]]; }
+    prepare(world) { for (const p of this.pts) world.terrain.reserve(p[0], p[1], 6); }
+    build(world) {
+      this.beacons = this.pts.map(p => new Beacon(world.scene, p[0], world.terrain.heightAt(p[0], p[1]), p[1], 5));
+      this.reset();
+    }
+    reset() {
+      super.reset(); this.i = 0; this.landT = 0; this.fwdT = 0; this.moveT = 0; this.lost = false;
+      if (this.beacons) this.beacons.forEach((b, k) => b.setState(k === 0 ? 'active' : 'idle'));
+    }
+    get noseFwd() { return this.moveT > 0 ? this.fwdT / this.moveT : 1; }
+    update(dt, d) {
+      if (this.done) return { text: this.resultText, progress: 1 };
+      if (this.lost) return { text: this.resultText, progress: 0.9, failed: true }; // until Reset
+      const n = this.beacons.length;
+      // nose forward: while moving (> 1.5 m/s) away from the pad, within 45 deg of the direction of travel
+      const hs = Math.hypot(d.vel.x, d.vel.z);
+      if (this.i >= 1 && this.i <= n && hs > 1.5 && !d.onGround) {
+        this.moveT += dt;
+        if (angleDiff(d.heading, bearing(0, 0, d.vel.x, d.vel.z)) < 45) this.fwdT += dt;
+      }
+      const pct = `nose forward ${Math.round(this.noseFwd * 100)} %`;
+      if (this.i < n) {
+        const b = this.beacons[this.i];
+        const dh = Math.hypot(d.pos.x - b.top.x, d.pos.z - b.top.z);
+        if (dh < 4 && Math.abs(d.pos.y - b.top.y) < 4) {
+          b.setState('done'); this.i++;
+          if (this.i < n) this.beacons[this.i].setState('active');
+        }
+        return { text: `Beacon ${Math.min(this.i + 1, n)}/${n}  (${dh.toFixed(0)} m)  ·  ${this.i ? pct : 'turn the nose towards it first'}`, progress: this.i / (n + 1) };
+      }
+      const hd = Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z);
+      if (d.onGround && hd < 2.2 && d.vel.length() < 0.3) this.landT += dt; else this.landT = 0;
+      if (this.landT > 1) {
+        const p = Math.round(this.noseFwd * 100);
+        if (this.noseFwd < OrientBox.PASS) {
+          this.lost = true;
+          this.resultText = `Route flown, but the nose was forward only ${p} % of the time (need ${OrientBox.PASS * 100} %). Press Reset and try again.`;
+          return { text: this.resultText, progress: 0.9, failed: true };
+        }
+        this.done = true;
+        this.resultText = `Box route complete: nose forward ${p} % of the time!`;
+        return { text: this.resultText, progress: 1, done: true, score: p };
+      }
+      return { text: `Come back and land on the H pad  (${hd.toFixed(0)} m)  ·  ${pct}`, progress: n / (n + 1) };
+    }
+    markers() {
+      const m = this.beacons.map(b => [b.top.x, b.top.z, b.state === 'active' ? 0 : b.state === 'done' ? 2 : 1]);
+      if (this.i >= this.beacons.length && !this.done) m.push([0, 0, 0]);
+      return m;
+    }
+  }
+  OrientBox.PASS = 0.7;
+
+  // ------------------------------------------------------------------------------------------
+  // Camera-drone (DJI-style) skills, in GPS mode.
+
+  /** Return-to-Home: fly out of sight to a beacon, start RTH, watch it climb and turn for home, then
+   *  cancel it on the way and land on the pad yourself (the take-over is the part that matters). */
+  class RthLesson extends Lesson {
+    constructor(id) { super(id); this.far = [-140, -200]; }
+    prepare(world) { world.terrain.reserve(this.far[0], this.far[1], 8); }
+    build(world) {
+      const [x, z] = this.far;
+      this.beacon = new Beacon(world.scene, x, world.terrain.heightAt(x, z), z, 10);
+      this.beacon.setState('active');
+      this.reset();
+    }
+    reset() { super.reset(); this.step = 0; this.landT = 0; this.note = ''; this.lost = false; if (this.beacon) this.beacon.setState('active'); }
+    markers() { return this.step === 0 ? [[this.far[0], this.far[1], 0]] : [[0, 0, this.done ? 2 : 0]]; }
+    update(dt, d) {
+      if (this.done) return { text: this.resultText, progress: 1 };
+      const hd = Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z);
+      const b = this.beacon.top;
+      if (this.step === 0) {
+        const dist = Math.hypot(d.pos.x - b.x, d.pos.z - b.z);
+        if (dist < 8 && Math.abs(d.pos.y - b.y) < 8) { this.step = 1; this.beacon.setState('done'); }
+        else return { text: `Fly out to the far beacon (${dist.toFixed(0)} m)`, progress: 0.1 };
+      }
+      if (this.step === 1) {
+        if (d.rth) { this.step = 2; this.note = ''; }
+        else return { text: this.note + (this.note ? 'Press RTH again' : 'Far from home. Press RTH (H, or the home button) and let the drone fly itself back'), progress: 0.3 };
+      }
+      if (this.step === 2) {
+        if ((d.rth && d.rth.phase === 'land') || this.lost) {
+          this.lost = true; // stays failed: RTH landing and disarming must not count as the pilot's landing
+          this.resultText = 'RTH reached home before you took over. Press Reset and cancel it on the way next time.';
+          return { text: this.resultText, progress: 0.6, failed: true };
+        }
+        if (!d.rth) {
+          if (hd <= RthLesson.TAKEOVER) this.step = 3;
+          else { this.step = 1; this.note = `Cancelled ${hd.toFixed(0)} m out: too early. `; }
+        } else {
+          const ph = d.rth.phase === 'climb' ? 'climbing to RTH altitude' : `flying home (${hd.toFixed(0)} m)`;
+          const now = hd <= RthLesson.TAKEOVER ? '  →  cancel RTH now (H) and land it yourself!' : `  ·  cancel it within ${RthLesson.TAKEOVER} m of home`;
+          return { text: `RTH: ${ph}${now}`, progress: 0.5 };
+        }
+        if (this.step === 1) return { text: this.note + 'Press RTH again', progress: 0.3 };
+      }
+      // step 3: land on the pad by hand
+      if (d.rth) { this.step = 2; return { text: 'RTH is back on: cancel it (H) and land yourself', progress: 0.5 }; }
+      if (d.onGround && hd < 2.2 && d.vel.length() < 0.3) this.landT += dt; else this.landT = 0;
+      if (this.landT > 1) {
+        this.done = true;
+        this.resultText = 'Took over from RTH and landed on the pad!';
+        return { text: this.resultText, progress: 1, done: true };
+      }
+      return { text: `You have control: land on the H pad  (${hd.toFixed(0)} m)`, progress: 0.8 };
+    }
+  }
+  RthLesson.TAKEOVER = 80; // cancel RTH within this distance of home (m)
+
+  /** Orbit: circle a radio mast once with the camera on it (nose within 20 deg of the mast), at
+   *  12-30 m from it and 6-35 m up. Scored by how steady the radius is. */
+  class Orbit extends Lesson {
+    constructor(id) { super(id); this.subject = [-70, -40]; }
+    prepare(world) { world.terrain.reserve(this.subject[0], this.subject[1], 32); }
+    build(world) {
+      const [x, z] = this.subject, y = world.terrain.heightAt(x, z);
+      this.base = y;
+      const mat = new THREE.MeshStandardMaterial({ color: 0xd84a3a, roughness: 0.6 });
+      const white = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.6 });
+      for (let i = 0; i < 6; i++) {
+        const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.45 - i * 0.05, 0.5 - i * 0.05, 3, 10), i % 2 ? white : mat);
+        seg.position.set(x, y + 1.5 + i * 3, z); seg.castShadow = true; world.scene.add(seg);
+      }
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.35, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff3020 }));
+      lamp.position.set(x, y + 18.4, z); world.scene.add(lamp);
+      if (world.addCollider) world.addCollider(new V3(x - 0.5, y - 1, z - 0.5), new V3(x + 0.5, y + 18.8, z + 0.5), 'building');
+      this.reset();
+    }
+    reset() { super.reset(); this.swept = 0; this.lastA = null; this.bad = 0; this.rs = []; }
+    markers() { return [[this.subject[0], this.subject[1], this.done ? 2 : 0]]; }
+    update(dt, d) {
+      if (this.done) return { text: this.resultText, progress: 1 };
+      const [sx, sz] = this.subject, dx = d.pos.x - sx, dz = d.pos.z - sz, r = Math.hypot(dx, dz), up = d.pos.y - this.base;
+      const off = angleDiff(d.heading, bearing(d.pos.x, d.pos.z, sx, sz));
+      const inR = r >= Orbit.R_MIN && r <= Orbit.R_MAX, inH = up >= 6 && up <= 35, aimed = off < Orbit.AIM;
+      const a = Math.atan2(dz, dx);
+      if (inR && inH && aimed && !d.onGround) {
+        if (this.lastA != null) { let da = a - this.lastA; da -= 2 * Math.PI * Math.round(da / (2 * Math.PI)); this.swept += da; }
+        this.lastA = a; this.bad = 0; this.rs.push(r);
+      } else if (this.lastA != null && (this.bad += dt) > 1) { this.swept = 0; this.lastA = null; this.rs = []; } // broken off: start again
+      const deg = Math.abs(this.swept) * DEGR;
+      if (deg >= 360) {
+        const mean = this.rs.reduce((s_, v) => s_ + v, 0) / this.rs.length;
+        const sd = Math.sqrt(this.rs.reduce((s_, v) => s_ + (v - mean) * (v - mean), 0) / this.rs.length);
+        this.done = true;
+        this.resultText = `Full orbit at ${mean.toFixed(0)} m, radius steady within ±${sd.toFixed(1)} m`;
+        return { text: this.resultText, progress: 1, done: true, score: sd };
+      }
+      const hint = !inR ? (r < Orbit.R_MIN ? 'Too close to the mast' : `Fly to the mast: orbit it at ${Orbit.R_MIN}-${Orbit.R_MAX} m (${r.toFixed(0)} m)`) :
+        !inH ? 'Fly at 6-35 m height' : !aimed ? `Keep the camera on the mast (${off.toFixed(0)}° off)` : 'Orbiting: roll sideways and yaw together…';
+      return { text: `${hint}  ·  ${deg.toFixed(0)}° / 360°`, progress: deg / 360 };
+    }
+  }
+  Orbit.R_MIN = 12; Orbit.R_MAX = 30; Orbit.AIM = 20;
+
+  /** Cinematic flyover: from beacon A to beacon B (120 m) without jerks: scored by how calm the
+   *  drone's rotation was (RMS body rate) on the way, at a filming speed (2-10 m/s on average). */
+  class Cine extends Lesson {
+    constructor(id) { super(id); this.a = [100, -30]; this.b = [100, -150]; }
+    prepare(world) { for (const p of [this.a, this.b]) world.terrain.reserve(p[0], p[1], 6); }
+    build(world) {
+      this.beacons = [this.a, this.b].map(([x, z]) => new Beacon(world.scene, x, world.terrain.heightAt(x, z), z, 8));
+      this.reset();
+    }
+    reset() {
+      super.reset(); this.phase = 0; this.t = 0; this.w2 = 0; this.n = 0; this.note = '';
+      if (this.beacons) { this.beacons[0].setState('active'); this.beacons[1].setState('idle'); }
+    }
+    markers() { return this.beacons.map((b, k) => [b.top.x, b.top.z, k === this.phase && !this.done ? 0 : this.phase > k ? 2 : 1]); }
+    update(dt, d) {
+      if (this.done) return { text: this.resultText, progress: 1 };
+      const tgt = this.beacons[Math.min(this.phase, 1)].top;
+      const dist = Math.hypot(d.pos.x - tgt.x, d.pos.z - tgt.z);
+      const at = dist < 6 && Math.abs(d.pos.y - tgt.y) < 8;
+      if (this.phase === 0) {
+        if (at) { this.phase = 1; this.t = 0; this.w2 = 0; this.n = 0; this.beacons[0].setState('done'); this.beacons[1].setState('active'); }
+        return { text: `${this.note}Fly to beacon A, then film the run to beacon B in one smooth move (${dist.toFixed(0)} m)`, progress: 0.1 };
+      }
+      this.t += dt; this.w2 += d.w.lengthSq(); this.n++;
+      if (at) {
+        const rms = Math.sqrt(this.w2 / this.n), v = Cine.LEN / this.t;
+        if (v < 2 || v > 10) {
+          const note = `${v.toFixed(1)} m/s on average: film at 2-10 m/s. `;
+          this.reset(); this.note = note;
+          return { text: this.note + 'Fly back to beacon A and try again', progress: 0.1 };
+        }
+        const score = Math.round(100 * Math.exp(-rms / Cine.RMS_SCALE));
+        this.done = true;
+        this.resultText = `Shot complete: smoothness ${score} % at ${v.toFixed(1)} m/s`;
+        return { text: this.resultText, progress: 1, done: true, score };
+      }
+      const rmsNow = this.n ? Math.sqrt(this.w2 / this.n) : 0;
+      return { text: `Rolling: smoothness ${Math.round(100 * Math.exp(-rmsNow / Cine.RMS_SCALE))} %  ·  beacon B ${dist.toFixed(0)} m`, progress: 0.2 + 0.8 * (1 - dist / Cine.LEN) };
+    }
+  }
+  Cine.LEN = 120;        // A to B (m)
+  Cine.RMS_SCALE = 0.5;  // rad/s of RMS body rate that scores 37 %
+
+  // ------------------------------------------------------------------------------------------
+  // Failure drills: something goes wrong on the way out; get the drone home and down safely.
+
+  /** Fly out to a beacon; the failure strikes there ([triggered]); then land on the home pad
+   *  (within [pad] m). Landing anywhere else ends the drill. */
+  class FailDrill extends Lesson {
+    constructor(id, far, pad) { super(id); this.far = far; this.pad = pad; }
+    prepare(world) { world.terrain.reserve(this.far[0], this.far[1], 8); }
+    build(world) {
+      const [x, z] = this.far;
+      this.beacon = new Beacon(world.scene, x, world.terrain.heightAt(x, z), z, 10);
+      this.reset();
+    }
+    reset() { super.reset(); this.step = 0; this.landT = 0; this.lost = false; this.failT = 0; if (this.beacon) this.beacon.setState('active'); }
+    markers() { return this.step === 0 ? [[this.far[0], this.far[1], 0]] : [[0, 0, this.done ? 2 : 0]]; }
+    /** Whether the failure strikes now (default: at the beacon). */
+    triggered(d, hd) { const b = this.beacon.top; return Math.hypot(d.pos.x - b.x, d.pos.z - b.z) < 8 && Math.abs(d.pos.y - b.y) < 10; }
+    strike(d) { }
+    /** Extra pass condition at the landing: an error text, or null. */
+    landingError(d) { return null; }
+    score(d, hd) { return undefined; }
+    hint(d, hd) { return `Fly home and land on the H pad (${hd.toFixed(0)} m)`; }
+    update(dt, d) {
+      if (this.done) return { text: this.resultText, progress: 1 };
+      if (this.lost) return { text: this.resultText, progress: 0.9, failed: true };
+      const hd = Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z);
+      if (this.step === 0) {
+        if (!this.triggered(d, hd)) {
+          const b = this.beacon.top;
+          return { text: `Fly out to the beacon (${Math.hypot(d.pos.x - b.x, d.pos.z - b.z).toFixed(0)} m)`, progress: 0.1 };
+        }
+        this.step = 1; this.beacon.setState('done'); this.strike(d);
+      }
+      this.failT += dt;
+      if (d.onGround && d.vel.length() < 0.3 && this.failT > 1) this.landT += dt; else this.landT = 0;
+      if (this.landT > 1) {
+        const err = hd > this.pad ? `Landed ${hd.toFixed(0)} m from home, not on the pad.` : this.landingError(d);
+        if (err) { this.lost = true; this.resultText = err + ' Press Reset to try again.'; return { text: this.resultText, progress: 0.9, failed: true }; }
+        const score = this.score(d, hd);
+        this.done = true;
+        this.resultText = this.doneText(d, hd);
+        return { text: this.resultText, progress: 1, done: true, score };
+      }
+      return { text: this.hint(d, hd), progress: 0.3 + 0.6 * clamp(1 - hd / 250, 0, 1) };
+    }
+  }
+
+  /** GPS loss: ATTI mode, drifting in the wind; land on the pad by hand. Score: distance (m). */
+  class GpsLossDrill extends FailDrill {
+    constructor(id) { super(id, [-80, -110], 3); }
+    strike(d) { d.failure('gps', true); }
+    score(d, hd) { return +hd.toFixed(2); }
+    hint(d, hd) { return `GPS lost! ATTI mode: no position hold, the wind pushes it. Fly it home yourself and land on the pad (${hd.toFixed(0)} m)`; }
+    doneText(d, hd) { return `Landed in ATTI ${hd.toFixed(1)} m from the centre of the pad`; }
+  }
+
+  /** Battery fault: the charge drops to 30 % and drains fast; home before the forced landing.
+   *  Score: charge left (%). */
+  class BatteryDrill extends FailDrill {
+    constructor(id) { super(id, [-150, -180], 4); }
+    strike(d) {
+      d.mah = Math.max(d.mah, (1 - BatteryDrill.LEVEL) * d.p.capacity * 1000);
+      d.failure('drain', BatteryDrill.DRAIN);
+    }
+    score(d) { return Math.round(d.soc * 100); }
+    hint(d, hd) {
+      return d.forceLand ? `Battery critical: it is landing itself. Steer it towards the pad (${hd.toFixed(0)} m)` :
+        `Battery fault: ${Math.round(d.soc * 100)} % and falling fast! Fly home now and land (${hd.toFixed(0)} m)`;
+    }
+    doneText(d) { return `Home with ${Math.round(d.soc * 100)} % left`; }
+  }
+  BatteryDrill.LEVEL = 0.3; // charge after the fault
+  BatteryDrill.DRAIN = 0.5; // extra drain (% of the pack per second)
+
+  /** Signal loss: the link drops 150 m out; failsafe RTH flies the drone back; the link returns
+   *  near home: take over and land by hand. */
+  class LinkLossDrill extends FailDrill {
+    constructor(id) { super(id, [-120, -200], 2.2); }
+    triggered(d, hd) { return hd >= LinkLossDrill.AT && d.armed && !d.onGround; }
+    strike(d) { d.failure('link', true); }
+    update(dt, d) {
+      if (this.step === 1 && d.fail.link && Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z) < LinkLossDrill.BACK) d.fail.link = false;
+      if (this.step === 1 && !this.lost && !this.done && d.rth && d.rth.phase === 'land') {
+        this.lost = true;
+        this.resultText = 'RTH landed it: once the signal is back, cancel RTH (H) and land yourself. Press Reset to try again.';
+      }
+      return super.update(dt, d);
+    }
+    hint(d, hd) {
+      if (d.failsafe) return `Signal lost! Failsafe: Return-to-Home. Hands off, it is coming back (${hd.toFixed(0)} m)`;
+      if (d.rth) return `Signal back! Cancel RTH (H) and land on the pad yourself (${hd.toFixed(0)} m)`;
+      return `You have control: land on the H pad (${hd.toFixed(0)} m)`;
+    }
+    doneText() { return 'Kept calm through the signal loss, took over and landed'; }
+  }
+  LinkLossDrill.AT = 150;  // the link drops this far from home (m)
+  LinkLossDrill.BACK = 90; // and comes back this close
+
+  /** Motor failure: a motor stops while hovering high; there is no saving a quad, so disarm at
+   *  once (props stopped before they hit anything). Score: reaction time (s). */
+  class MotorDrill extends Lesson {
+    reset() { super.reset(); this.holdT = 0; this.failT = -1; this.lost = false; }
+    update(dt, d) {
+      if (this.done) return { text: this.resultText, progress: 1 };
+      if (this.lost) return { text: this.resultText, progress: 0.5, failed: true };
+      if (this.failT < 0) {
+        const agl = d.agl ?? (d.pos.y - d.home.y);
+        if (d.armed && !d.onGround && agl > MotorDrill.ALT) this.holdT += dt; else this.holdT = 0;
+        if (this.holdT < MotorDrill.WAIT) {
+          return { text: agl > MotorDrill.ALT ? 'Hover here… when something goes wrong, DISARM at once (Space or the DISARM button)' :
+            `Climb above ${MotorDrill.ALT} m and hover (${Math.max(0, agl).toFixed(0)} m)`, progress: 0.2 };
+        }
+        this.failT = 0; d.failure('motor', 0);
+      }
+      this.failT += dt;
+      if (!d.armed) {
+        this.done = true;
+        this.resultText = `Disarmed ${this.failT.toFixed(2)} s after the motor failure`;
+        return { text: this.resultText, progress: 1, done: true, score: +this.failT.toFixed(2) };
+      }
+      if (this.failT > MotorDrill.LIMIT) {
+        this.lost = true;
+        this.resultText = 'Too slow: disarm as soon as a motor fails. Press Reset to try again.';
+        return { text: this.resultText, progress: 0.5, failed: true };
+      }
+      return { text: 'MOTOR FAILURE! DISARM NOW!', progress: 0.6 };
+    }
+  }
+  MotorDrill.ALT = 15;   // hover above this height (m)
+  MotorDrill.WAIT = 3;   // for this long before the failure (s)
+  MotorDrill.LIMIT = 2;  // disarm within this (s)
+
+  /** Pinpoint landing: a small pad (1.2 m across), a soft touchdown and a crosswind (set by the
+   *  app for this lesson). Touching down too hard, or off the pad, means take off and try again. */
+  class Pinpoint extends Lesson {
+    constructor(id) { super(id); this.target = [30, -35]; }
+    prepare(world) { world.terrain.addFlatten(this.target[0], this.target[1], 3, 15); world.terrain.reserve(this.target[0], this.target[1], 8); }
+    build(world) {
+      world.addPad(this.target[0], this.target[1], '#ffb020', Pinpoint.PAD_R);
+      this.beacon = new Beacon(world.scene, this.target[0] + 1.8, world.terrain.heightAt(this.target[0] + 1.8, this.target[1]), this.target[1], 1.6);
+      this.beacon.setState('active');
+      this.reset();
+    }
+    reset() { super.reset(); this.landT = 0; this.left = false; this.wasGround = true; this.lastVy = 0; this.touchV = 0; this.note = ''; }
+    update(dt, d) {
+      if (this.done) return { text: this.resultText, progress: 1 };
+      const dh = Math.hypot(d.pos.x - this.target[0], d.pos.z - this.target[1]);
+      if (d.agl > 1) this.left = true;
+      if (!d.onGround) this.lastVy = d.vel.y;
+      else if (!this.wasGround) this.touchV = Math.max(0, -this.lastVy); // first contact: speed just before it
+      this.wasGround = d.onGround;
+      if (this.left && d.onGround && d.vel.length() < 0.25) {
+        this.landT += dt;
+        if (this.landT > 1.2) {
+          this.left = false; this.landT = 0;
+          if (dh < Pinpoint.PAD_R && this.touchV <= Pinpoint.MAX_TOUCH) {
+            this.done = true;
+            this.resultText = `Pinpoint! ${(dh * 100).toFixed(0)} cm from the centre, touchdown ${this.touchV.toFixed(1)} m/s`;
+            return { text: this.resultText, progress: 1, done: true, score: dh };
+          }
+          this.note = dh >= Pinpoint.PAD_R ? `Landed ${dh.toFixed(1)} m from the centre: land ON the small pad. ` :
+            `Touchdown ${this.touchV.toFixed(1)} m/s is too hard (max ${Pinpoint.MAX_TOUCH} m/s). `;
+        }
+      } else this.landT = 0;
+      if (!this.left && this.note) return { text: this.note + 'Take off and try again', progress: 0.5 };
+      return { text: `Land on the small orange pad, slower than ${Pinpoint.MAX_TOUCH} m/s  (${dh.toFixed(dh < 10 ? 1 : 0)} m)`, progress: this.left ? 0.5 : 0.1 };
+    }
+    markers() { return [[this.target[0], this.target[1], this.done ? 2 : 0]]; }
+  }
+  Pinpoint.PAD_R = 0.6;     // pad radius (m)
+  Pinpoint.MAX_TOUCH = 1.0; // highest touchdown sink rate that counts (m/s)
+
+  /** A pontoon boat circling on a lake: a flat deck the drone can land on, which carries it along. */
+  class Boat {
+    constructor(world, cx, cz, radius, speed) {
+      const t = world.terrain;
+      this.cx = cx; this.cz = cz; this.R = radius; this.omega = speed / radius;
+      this.spin = 0; // current angular speed (rad/s): 0 until the boat sets off
+      this.top = t.water + 0.9; this.bottom = t.water - 0.6;
+      this.hl = Boat.HALF_LEN; this.hw = Boat.HALF_WID;
+      this.group = new THREE.Group();
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(this.hw * 2, this.top - this.bottom, this.hl * 2), new THREE.MeshStandardMaterial({ color: 0xe8ecef, roughness: 0.6 }));
+      hull.position.y = (this.top + this.bottom) / 2 - this.top; hull.castShadow = true;
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(this.hw * 2.02, 0.14, this.hl * 2.02), new THREE.MeshStandardMaterial({ color: 0x2a5fa8, roughness: 0.6 }));
+      stripe.position.y = -0.3;
+      const bow = new THREE.Mesh(new THREE.CylinderGeometry(this.hw, this.hw, this.top - this.bottom, 20, 1, false, -Math.PI / 2, Math.PI), hull.material);
+      bow.position.set(0, hull.position.y, this.hl); bow.scale.z = 0.45; // short: the deck (collider) ends at the bow
+      const pad = window.QWorld && window.QWorld.padMesh ? window.QWorld.padMesh('#30e0ff', 1.2) : null;
+      this.group.add(hull, stripe, bow);
+      if (pad) { pad.position.y = 0.01; this.group.add(pad); }
+      world.scene.add(this.group);
+      this._hit = { kind: 'boat', nx: 0, ny: 0, nz: 0, depth: 0, vx: 0, vz: 0 };
+      this.setPhase(0);
+    }
+    /** Position on the circle (rad); the boat faces along its path. */
+    setPhase(th) {
+      this.th = th;
+      this.x = this.cx + this.R * Math.cos(th); this.z = this.cz + this.R * Math.sin(th);
+      this.psi = -th; // heading: local +z (bow) along the velocity (-sin th, cos th)
+      this.cs = Math.cos(this.psi); this.sn = Math.sin(this.psi);
+      this.group.position.set(this.x, this.top, this.z); this.group.rotation.y = this.psi;
+    }
+    setMoving(on) { this.spin = on ? this.omega : 0; }
+    advance(dt) { if (this.spin) this.setPhase(this.th + this.spin * dt); }
+    /** Velocity (m/s) of the deck point under (x, z): the boat turns about the circle's centre. */
+    pointVel(x, z, out) { out.x = -this.spin * (z - this.cz); out.z = this.spin * (x - this.cx); return out; }
+    _local(x, z) { const dx = x - this.x, dz = z - this.z; return [dx * this.cs - dz * this.sn, dx * this.sn + dz * this.cs]; }
+    onDeck(x, z, margin = 0) { const [u, v] = this._local(x, z); return Math.abs(u) <= this.hw + margin && Math.abs(v) <= this.hl + margin; }
+    surfaceAt(x, z) { return this.onDeck(x, z) ? this.top : null; }
+    collide(pos, r) {
+      if (pos.y > this.top + r || pos.y < this.bottom - r) return null;
+      const [u, v] = this._local(pos.x, pos.z);
+      if (Math.abs(u) > this.hw + r || Math.abs(v) > this.hl + r) return null;
+      // push out along the axis of least penetration (local u = across, v = along, y = up)
+      let depth = this.top + r - pos.y, nu = 0, ny = 1, nv = 0, q;
+      if ((q = this.hw + r - u) < depth) { depth = q; nu = 1; ny = 0; nv = 0; }
+      if ((q = u + this.hw + r) < depth) { depth = q; nu = -1; ny = 0; nv = 0; }
+      if ((q = this.hl + r - v) < depth) { depth = q; nu = 0; ny = 0; nv = 1; }
+      if ((q = v + this.hl + r) < depth) { depth = q; nu = 0; ny = 0; nv = -1; }
+      const h = this._hit;
+      h.nx = nu * this.cs + nv * this.sn; h.nz = -nu * this.sn + nv * this.cs; h.ny = ny; h.depth = depth;
+      h.vx = -this.spin * (pos.z - this.cz); h.vz = this.spin * (pos.x - this.cx); // deck velocity there
+      return h;
+    }
+  }
+  Boat.HALF_LEN = 2.6; Boat.HALF_WID = 1.6;
+
+  /** Land on a moving boat: match its speed, descend onto the deck, stay put on it. */
+  class BoatLanding extends Lesson {
+    constructor(id) { super(id); this.circle = [95, -45, 22]; this.speed = 2; }
+    build(world) {
+      const [cx, cz, R] = this.circle;
+      this.boat = new Boat(world, cx, cz, R, this.speed);
+      world.custom.push(this.boat);
+      this._v = { x: 0, z: 0 };
+      this.reset();
+    }
+    reset() {
+      super.reset(); this.started = false; this.time = 0; this.landT = 0;
+      if (this.boat) { this.boat.setPhase(BoatLanding.PHASE0); this.boat.setMoving(false); }
+    }
+    snapshot() { return { k: [this.done, this.started, this.time, this.landT, this.boat.th, this.resultText] }; }
+    restore(s) { [this.done, this.started, this.time, this.landT] = s.k; this.boat.setPhase(s.k[4]); this.boat.setMoving(this.started); this.resultText = s.k[5]; }
+    update(dt, d) {
+      // the boat waits until the first take-off, so a run (and its replay) doesn't depend on how
+      // long the pilot sat on the pad
+      if (d.armed && !this.started) { this.started = true; this.boat.setMoving(true); }
+      this.boat.advance(dt); // keeps sailing after the landing: the drone rides along
+      if (this.started && !this.done) this.time += dt;
+      if (this.done) return { text: this.resultText, progress: 1 };
+      const b = this.boat, v = b.pointVel(d.pos.x, d.pos.z, this._v);
+      const dist = Math.hypot(d.pos.x - b.x, d.pos.z - b.z);
+      const onDeck = d.onGround && b.onDeck(d.pos.x, d.pos.z, 0.2) && d.pos.y < b.top + 0.4;
+      const rel = Math.hypot(d.vel.x - v.x, d.vel.z - v.z, d.vel.y);
+      if (onDeck && rel < 0.3) this.landT += dt; else this.landT = 0;
+      if (this.landT > 1.5) {
+        this.done = true;
+        this.resultText = `Landed on the boat in ${this.time.toFixed(1)} s!`;
+        return { text: this.resultText, progress: 1, done: true, score: this.time };
+      }
+      if (onDeck) return { text: 'On deck: hold the throttle down and let the motors stop…', progress: 0.85 };
+      const hint = dist > 15 ? 'Fly to the boat on the lake' : 'Match its speed, then descend onto the deck';
+      return { text: `${hint}  (${dist.toFixed(0)} m)`, progress: dist > 15 ? 0.1 : 0.5 };
+    }
+    markers() { return [[this.boat.x, this.boat.z, this.done ? 2 : 0]]; }
+  }
+  BoatLanding.PHASE0 = Math.PI * 0.75; // starts on the side of the circle nearest home
+
   class AngleHover extends Lesson {
     build(world) {
       const y = world.terrain.heightAt(0, -12);
@@ -230,7 +742,15 @@
     },
     // tight acro slalom: short gaps, alternating sides and heights
     acroslalom: (i) => ({ x: (i % 2 ? 9 : -9), z: -24 - i * 17, h: 3 + (i % 3) * 2.5 }),
+    // the maps with structures: along the streets / aisles / bays, turning only at open spaces
+    // (test/sim/maps.test.mjs flies every leg against the colliders)
+    city: (i) => [[0, -40, 4], [0, -100, 5], [0, -160, 6], [0, -192, 5], [50, -192, 6], [128, -192, 5], [128, -140, 7], [128, -64, 5], [80, -64, 4], [0, -64, 4]].map(pt)[i],
+    warehouse: (i) => [[0, -10, 2.5], [0, -35, 4], [-15, -35, 3], [-15, -50, 2.5], [-15, -64, 5], [15, -64, 3], [15, -50, 6], [15, -22, 2.5], [15, -4, 4]].map(pt)[i],
+    bando: (i) => [[0, -28, 3], [-9, -45, 1.8], [-21, -45, 5.4], [9, -45, 5.4], [21, -45, 9], [21, -45, 12.6], [21, -45, 17], [0, -30, 17], [-12, -20, 4]].map(pt)[i],
+    // a winding line of tree gaps (prepare() clears a corridor between the rings)
+    forest: (i) => ({ x: 35 * Math.sin(i * 0.9), z: -35 - i * 22, h: 3 + (i % 2) }),
   };
+  function pt([x, z, h]) { return { x, z, h }; }
 
   class Rings extends Lesson {
     constructor(id, count, radius, shape = 'loop') {
@@ -248,7 +768,19 @@
     }
     /** The ring centres (for course checks). */
     coursePoints(world) { return this._course(world, false); }
-    prepare(world) { for (const p of this._course(world, true)) world.terrain.reserve(p.x, p.z, 9); }
+    prepare(world) {
+      const pts = this._course(world, true);
+      for (const p of pts) world.terrain.reserve(p.x, p.z, 9);
+      if (this.shape === 'forest') {
+        // a narrow corridor between the rings: the trees stand close on both sides
+        let a = { x: 0, z: 0 };
+        for (const b of pts) {
+          const n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 4);
+          for (let k = 1; k < n; k++) world.terrain.reserve(a.x + (b.x - a.x) * k / n, a.z + (b.z - a.z) * k / n, 5.5);
+          a = b;
+        }
+      }
+    }
     build(world) {
       const pts = this._course(world, false);
       const loop = this.shape === 'loop' || this.shape === 'highlow';
@@ -342,6 +874,78 @@
   }
 
   AcroFlip.MIN_ALT = 10;
+
+  // ------------------------------------------------------------------------------------------
+  // Acro tricks, recognised from the drone's motion. A "manoeuvre" runs from the moment the drone
+  // rotates fast (> 2.5 rad/s) until it has been calm (< 1.5 rad/s) for 0.4 s; then the body pitch
+  // and roll turned through, the height gained or lost and the change in flight direction classify it.
+  class TrickDetector {
+    constructor() { this.reset(); this._up = new V3(); this._fw = new V3(); }
+    reset() { this.m = null; this.dive = null; }
+    /** Advances one tick; returns the trick just completed ('powerloop' | 'splits' | 'matty' | 'dive') or null. */
+    update(dt, d) {
+      const w = d.w, wm = w.length();
+      const up = this._up.set(0, 1, 0).applyQuaternion(d.q), fw = this._fw.set(0, 0, -1).applyQuaternion(d.q);
+      let trick = null;
+      // ---- dive: nose well down, falling fast, then pulled out with height to spare
+      if (fw.y < -0.7 && d.vel.y < -8) { if (!this.dive) this.dive = { y0: d.pos.y }; }
+      else if (this.dive && d.vel.y > -3) {
+        if (this.dive.y0 - d.pos.y >= TrickDetector.DIVE_DROP && d.agl >= 3 && up.y > 0.5) trick = 'dive';
+        this.dive = null;
+      }
+      // ---- rotating manoeuvres
+      if (!this.m) {
+        if (wm > 2.5) this.m = { pitch: 0, roll: 0, y0: d.pos.y, maxY: d.pos.y, vx: d.vel.x, vz: d.vel.z, calm: 0 };
+      }
+      if (this.m) {
+        const m = this.m;
+        m.pitch += w.x * dt; m.roll += w.z * dt; m.maxY = Math.max(m.maxY, d.pos.y);
+        m.calm = wm < 1.5 ? m.calm + dt : 0;
+        if (m.calm >= 0.4) { this.m = null; trick = trick || this._classify(m, d, up); }
+      }
+      return trick;
+    }
+    _classify(m, d, up) {
+      const P = Math.abs(m.pitch) * 180 / Math.PI, R = Math.abs(m.roll) * 180 / Math.PI;
+      const s0 = Math.hypot(m.vx, m.vz), s1 = Math.hypot(d.vel.x, d.vel.z);
+      // must start from real forward flight and end the right way up (FPV pilots exit tilted forward: up to ~63 deg)
+      if (up.y < 0.45 || s0 < 5 || d.crashed) return null;
+      const turn = s1 < 2 ? 0 : Math.acos(clamp((m.vx * d.vel.x + m.vz * d.vel.z) / (s0 * s1), -1, 1)) * 180 / Math.PI;
+      const dy = d.pos.y - m.y0;
+      if (m.pitch > 0 && P >= 300 && R < 90 && m.maxY - m.y0 >= 4 && turn < 60) return 'powerloop';
+      if (turn >= 120 && P >= 150) {
+        if (R >= 150 && dy <= -4) return 'splits';
+        if (m.pitch > 0 && dy >= -1) return 'matty';
+      }
+      return null;
+    }
+  }
+  TrickDetector.DIVE_DROP = 25; // m
+
+  class AcroTricks extends Lesson {
+    reset() { super.reset(); this.det = new TrickDetector(); this.got = {}; this.landT = 0; this.last = ''; this.time = 0; }
+    update(dt, d) {
+      if (this.done) return { text: this.resultText, progress: 1 };
+      const list = AcroTricks.TRICKS, n = list.length;
+      if (d.armed) this.time += dt;
+      const t = this.det.update(dt, d);
+      if (t && !this.got[t]) { this.got[t] = true; this.last = list.find(x => x[0] === t)[1]; }
+      const count = list.filter(x => this.got[x[0]]).length;
+      if (count >= n) {
+        if (d.onGround && d.vel.length() < 0.3) this.landT += dt; else this.landT = 0;
+        if (this.landT > 1) {
+          this.done = true;
+          this.resultText = `All ${n} tricks done and landed in ${this.time.toFixed(0)} s!`;
+          return { text: this.resultText, progress: 1, done: true };
+        }
+        return { text: 'All tricks done! Now land safely.', progress: 0.9 };
+      }
+      const marks = list.map(x => `${x[1]} ${this.got[x[0]] ? '✔' : '✘'}`).join('  ');
+      const head = !d.armed ? 'ARM and climb high. ' : this.last ? `${this.last}! ` : '';
+      return { text: head + marks, progress: 0.9 * count / n };
+    }
+  }
+  AcroTricks.TRICKS = [['powerloop', 'Power loop'], ['splits', 'Split-S'], ['matty', 'Matty flip'], ['dive', 'Dive']];
 
   // ------------------------------------------------------------------------------------------
   // Target hunt: find the crates (small groups, scattered over the map) and touch each one with
@@ -602,18 +1206,34 @@
       case 'hover': return new Hover(id);
       case 'waypoints': return new Waypoints(id);
       case 'landing': return new Landing(id);
+      case 'nose_in': return new NoseIn(id);
+      case 'orient_box': return new OrientBox(id);
+      case 'fail_gps': return new GpsLossDrill(id);
+      case 'fail_battery': return new BatteryDrill(id);
+      case 'fail_link': return new LinkLossDrill(id);
+      case 'fail_motor': return new MotorDrill(id);
+      case 'dji_rth': return new RthLesson(id);
+      case 'dji_orbit': return new Orbit(id);
+      case 'dji_cine': return new Cine(id);
+      case 'landing_pinpoint': return new Pinpoint(id);
+      case 'landing_boat': return new BoatLanding(id);
       case 'angle_hover': return new AngleHover(id);
       case 'rings': return new Rings(id, 10, 2.0);
       case 'rings_acro': return new Rings(id, 12, 1.6);
       case 'rings_slalom': return new Rings(id, 8, 2.6, 'slalom');
+      case 'rings_city': return new Rings(id, 10, 2.4, 'city');
+      case 'rings_warehouse': return new Rings(id, 9, 1.4, 'warehouse');
+      case 'rings_bando': return new Rings(id, 9, 1.1, 'bando');
+      case 'rings_forest': return new Rings(id, 10, 2.0, 'forest');
       case 'rings_spiral': return new Rings(id, 10, 2.2, 'spiral');
       case 'rings_highlow': return new Rings(id, 10, 2.0, 'highlow');
       case 'rings_acro_slalom': return new Rings(id, 12, 1.5, 'acroslalom');
       case 'acro_flip': return new AcroFlip(id);
+      case 'acro_tricks': return new AcroTricks(id);
       case 'hunt': return new Hunt(id);
       default: return new Free('free');
     }
   }
 
-  window.QLessons = { createLesson, Lesson, Hunt, Rings };
+  window.QLessons = { createLesson, Lesson, Hunt, Rings, Boat, TrickDetector, Cine, COURSES };
 })();

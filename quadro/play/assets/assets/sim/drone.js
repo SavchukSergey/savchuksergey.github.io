@@ -144,7 +144,13 @@
     motorIdle: 0.055,             // minimum motor command while armed (fraction of full), like dshot idle
     itermRelaxRate: 40 * DEG,     // setpoint high-pass (rad/s) above which I-term accumulation stops
     itermErrLimit: 120 * DEG,     // rate error (rad/s) above which I stops integrating (P handles transients)
-    obstacleCrashSpeed: 2.2,      // side impacts with trees / walls / gates faster than this (m/s) break the drone
+    topContactReach: 0.3,         // a contact point this far (m) below a box top is resting on it
+    rateFF: 0.8,                  // rate loop setpoint feed-forward (Betaflight 'FF'): the setpoint's
+                                  // angular acceleration is commanded directly, P only trims the rest
+    flapAccel: 0.1,              // blade flapping: rad/s^2 of nose-up per m/s of edgewise airflow at hover thrust
+    gustAccel: 0.5,               // turbulence rocks the drone: rad/s^2 per m/s of gust strength
+    obstacleCrashSpeed: 2.2,
+    steepFaceNy: 0.7,             // terrain steeper than this (normal y; ~45 deg) is hit like a wall      // side impacts with trees / walls / gates faster than this (m/s) break the drone
     contactStiffness: 900,        // ground spring (N/m) for a 0.65 kg drone; scaled with mass
     contactDamping: 18,           // ground damper (N s/m) for a 0.65 kg drone; scaled with mass
     contactRefMass: 0.65,
@@ -169,7 +175,16 @@
     landingSpeed: 0.7,            // GPS mode: descent rate limit at touchdown (m/s) ...
     landingSlowdown: 0.9,         // ... growing by this much per metre of height (1/s)
     gpsVelP: 2.2, gpsVelI: 0.8,   // GPS velocity loop gains (presets may override velP / velI)
+    rthAlt: 30,                   // Return-to-Home altitude above the home point (m), or higher if already higher
+    rthSpeed: 10,
+    forceLandSoc: 0.08,           // camera drones land themselves below this charge (GPS mode)
+    attiTilt: 18,                 // ATTI (GPS lost): tilt (deg) at full stick, no position hold                 // Return-to-Home cruise speed (m/s), capped by the drone's GPS speed
+    leeSlope: 0.15,               // upwind ground rising this steeply above the drone = full lee
+    leeShelter: 0.7,              // fraction of the mean wind blocked in full lee
+    leeGust: 0.6,                 // extra gust strength (x wind speed) in full lee
   });
+  // distances upwind (m) where the terrain is checked for shelter
+  const LEE_SAMPLES = [15, 35, 70, 140];
 
   // Motor layout (Betaflight numbering, props-in): x, z, spin (reaction torque sign about +Y)
   const MOTORS = [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]];
@@ -187,6 +202,11 @@
     const ax = Math.abs(x);
     const expof = ax * (Math.pow(ax, 5) * expo + ax * (1 - expo));
     return Math.sign(x) * (center * ax + Math.max(0, max - center) * expof) * DEG;
+  }
+
+  /** w x Iw (body frame, diagonal inertia I) into out. */
+  function gyroTerm(I, x, y, z, out) {
+    return out.set(y * I[2] * z - z * I[1] * y, z * I[0] * x - x * I[2] * z, x * I[1] * y - y * I[0] * x);
   }
 
   // Ornstein-Uhlenbeck gust process
@@ -240,7 +260,7 @@
       // scratch
       // scratch vectors, one per purpose (never shared between meanings within a step)
       this._f = new V3(); this._t = new V3(); this._up = new V3(); this._vrel = new V3(); this._vb = new V3();
-      this._wt = new V3(); this._ww = new V3(); this._kick = new V3();
+      this._wt = new V3(); this._ww = new V3(); this._kick = new V3(); this._g = new V3();
       this._q = new Q(); this._qi = new Q(); this._e = new THREE.Euler(); this._eT = new THREE.Euler(); this._upT = new V3();
       this._n = new V3(); this._pw = new V3(); this._pv = new V3(); this._r = new V3();
       this.reset();
@@ -252,10 +272,12 @@
       const p = this.p;
       if (cfg.camTilt != null) p.camTilt = cfg.camTilt;
       this.mode = cfg.mode || this.mode || 'angle';
+      // windDir: compass bearing the wind blows FROM (meteorological: 0 = from the north, 270 =
+      // from the west). Bearing b points along (sin b, 0, -cos b); the air moves the opposite way.
       this.windBase = new V3();
       const wd = (cfg.windDir || 0) * DEG;
       this.windSpeed = cfg.wind || 0;
-      this.windBase.set(Math.sin(wd), 0, Math.cos(wd)).multiplyScalar(this.windSpeed);
+      this.windBase.set(-Math.sin(wd), 0, Math.cos(wd)).multiplyScalar(this.windSpeed);
       this.turbulence = cfg.turbulence != null ? cfg.turbulence : 0.5;
       this.vref = p.cells * 4.2;
     }
@@ -263,8 +285,10 @@
     /** Switch flight mode, dropping all controller state of the previous mode (integrators, GPS
      *  position/altitude hold) so the new mode starts from the current situation. */
     setMode(mode) {
+      if (this.failsafe) return; // no link: the switch on the remote doesn't reach the drone
+      if (this.rth && mode !== 'beginner') this.cancelRth();
       this.mode = mode;
-      this.iTerm.set(0, 0, 0); this.velI.set(0, 0, 0); this.altI = 0;
+      this.iTerm.set(0, 0, 0); this.velI.set(0, 0, 0); this.altI = 0; if (this.ff) { this.ff.set(0, 0, 0); this.gustT.set(0, 0, 0); }
       this.holdActive = false; this.altHoldActive = false; this.headingHoldActive = false;
       // GPS ramp starts from the current motion, so entering GPS mode in flight has no jerk
       this.gpsCmdV.set(this.vel.x, 0, this.vel.z);
@@ -272,9 +296,11 @@
 
     reset(pos, yaw) {
       this._surfY = undefined; this._surfN = 0;
+      this.agl = 0; this.hgt = 0; // read by telemetry before the first physics step
       const t = this.world.terrain;
       const x = pos ? pos.x : 0, z = pos ? pos.z : 0;
       this.home = new V3(x, t.heightAt(x, z), z);
+      this.homeYaw = yaw || 0; // heading at take-off: the line-of-sight pilot stands behind it
       this.pos.set(x, this.home.y + 0.06, z);
       this.vel.set(0, 0, 0); this.w.set(0, 0, 0);
       this.q.setFromAxisAngle(new V3(0, 1, 0), yaw || 0);
@@ -282,7 +308,7 @@
       this.armed = false; this.crashed = false; this.crashReason = '';
       this.airmode = false;
       this.soc = 1.0; this.voltage = this.vref; this.current = 0; this.mah = 0;
-      this.iTerm = new V3(); this.velI = new V3(); this.altI = 0; this.spLP = new V3(); this.gpsCmdV = new V3(); this.hdgT = null;
+      this.iTerm = new V3(); this.velI = new V3(); this.altI = 0; this.spLP = new V3(); this.ff = new V3(); this.gustT = new V3(); this.gpsCmdV = new V3(); this.hdgT = null;
       this.flightTime = 0; this.onGround = true; this.groundTimer = 0;
       // static friction: per ground contact, the world point where it stuck (null = not touching)
       this._anchor = Drone.CONTACTS.map(() => null);
@@ -293,6 +319,26 @@
       this.holdActive = false; this.holdPos = new V3(); this.altHoldActive = false; this.altHold = 0;
       this.headingHoldActive = false; this.headingHold = 0;
       this.vFilt = this.vref;
+      // failures switched on by the drill lessons: GPS lost (ATTI), radio link lost, a motor out
+      // (index, -1 = none), extra battery drain (% of the pack per second)
+      this.fail = { gps: false, link: false, motor: -1, drain: 0 };
+      this.forceLand = false; // battery critical: landing itself (GPS mode)
+      this.rth = null; // Return-to-Home state: {phase: 'climb' | 'return' | 'land', alt} or null
+      this.shelter = -1; // < 0: not sampled yet (the first sample is taken as is, not faded in)
+    }
+
+    /** How much terrain upwind blocks the wind here (0 = open, 1 = deep in the lee of a ridge or
+     *  cliff). The wake behind an obstacle reaches roughly 10 obstacle heights downwind, so ground
+     *  that rises above the drone at a slope of 1 in 7 or more, seen from the drone, counts fully. */
+    _lee(terrain) {
+      if (this.windSpeed < 0.1) return 0;
+      const ux = -this.windBase.x / this.windSpeed, uz = -this.windBase.z / this.windSpeed; // upwind
+      let s = 0;
+      for (const d of LEE_SAMPLES) {
+        const h = terrain.heightAt(this.pos.x + ux * d, this.pos.z + uz * d);
+        s = Math.max(s, clamp((h - this.pos.y) / d / TUNING.leeSlope, 0, 1));
+      }
+      return s;
     }
 
     arm(input) {
@@ -304,13 +350,63 @@
       if (!thrOk) return this.mode === 'beginner' ? 'Cannot arm: throttle above center' : 'Cannot arm: lower the throttle fully';
       if (this.soc < 0.03) return 'Battery empty';
       this.armed = true; this.airmode = false;
-      this.iTerm.set(0, 0, 0); this.velI.set(0, 0, 0); this.altI = 0;
+      this.iTerm.set(0, 0, 0); this.velI.set(0, 0, 0); this.altI = 0; if (this.ff) { this.ff.set(0, 0, 0); this.gustT.set(0, 0, 0); }
       return null;
+    }
+
+    /** Starts Return-to-Home (GPS mode, in the air): climb to the RTH altitude, fly home, land.
+     *  Returns an error message, or null when it started. */
+    /** Switches a failure on (drill lessons): 'gps', 'link', 'motor' (index) or 'drain' (%/s). */
+    failure(kind, v) {
+      this.fail[kind] = v;
+      if (kind === 'gps' && v && this.rth) this.cancelRth();
+      if (this.onEvent) this.onEvent('fail_' + kind);
+    }
+    startRth() {
+      if (!this.armed || this.crashed) return 'RTH: the drone is not flying';
+      if (this.mode !== 'beginner') return 'RTH needs GPS mode';
+      if (this.onGround) return 'RTH: already on the ground';
+      if (this.fail.gps) return 'RTH needs GPS: no satellite fix';
+      const alt = Math.max(TUNING.rthAlt, this.pos.y - this.home.y); // never descends first
+      this.rth = { phase: 'climb', alt };
+      this.holdActive = false; this.altHoldActive = false; this.headingHoldActive = false;
+      if (this.onEvent) this.onEvent('rth');
+      return null;
+    }
+    cancelRth() {
+      if (!this.rth || this.failsafe) return; // no link: the drone can't hear the cancel
+      this.rth = null;
+      this.gpsCmdV.set(this.vel.x, 0, this.vel.z); // the sticks take over from the current motion
+      if (this.onEvent) this.onEvent('rthcancel');
+    }
+    /** RTH autopilot: target velocity (horizontal + vertical) and heading for this step. */
+    _rthTarget(p) {
+      const r = this.rth, h = this.home;
+      const dx = h.x - this.pos.x, dz = h.z - this.pos.z, dist = Math.hypot(dx, dz);
+      const targetY = h.y + r.alt;
+      if (r.phase === 'climb' && this.pos.y >= targetY - 0.5) r.phase = 'return';
+      if (r.phase === 'return' && dist < 1.5) { r.phase = 'land'; if (this.onEvent) this.onEvent('rthland'); }
+      const out = this._rthOut || (this._rthOut = { vx: 0, vz: 0, vy: 0, yaw: null, phase: '' });
+      out.phase = r.phase; out.vx = 0; out.vz = 0; out.yaw = null;
+      // climb, slowing down over the last metres so heavy drones don't overshoot
+      if (r.phase === 'climb') out.vy = clamp((targetY - this.pos.y) * 0.8, 0.6, p.gpsClimbRate || TUNING.gpsClimbRate);
+      else if (r.phase === 'return') {
+        // speed tapers so the drone stops over the pad (braking at gpsBrake)
+        const v = Math.min(TUNING.rthSpeed, p.gpsMaxSpeed || TUNING.gpsMaxSpeed, Math.sqrt(2 * TUNING.gpsBrake * 0.6 * dist));
+        out.vx = dx / dist * v; out.vz = dz / dist * v;
+        out.vy = clamp((targetY - this.pos.y) * 1.2, -1.5, 1.5);
+        if (dist > 8) out.yaw = Math.atan2(-dx, -dz); // nose towards home (yaw of the forward axis -z)
+      } else {
+        // over the pad: hold it and come down
+        out.vx = clamp(dx * 0.9, -2, 2); out.vz = clamp(dz * 0.9, -2, 2);
+        out.vy = -(p.gpsDescentRate || TUNING.gpsDescentRate);
+      }
+      return out;
     }
 
     crash(reason) {
       if (this.crashed) return;
-      this.crashed = true; this.armed = false; this.crashReason = reason;
+      this.crashed = true; this.armed = false; this.crashReason = reason; this.rth = null;
       if (this.onCrash) this.onCrash(reason);
     }
 
@@ -361,7 +457,12 @@
         // limited acceleration, feeding that acceleration forward. Without the ramp a full stick
         // saturated the velocity loop and the drone snapped to its tilt limit (over-reaction).
         const sx = stickExpo(sp), sy = stickExpo(sr);
-        const dvx = (fx * sx + rx * sy) * vmax, dvz = (fz * sx + rz * sy) * vmax;
+        let dvx = (fx * sx + rx * sy) * vmax, dvz = (fz * sx + rz * sy) * vmax;
+        // Return-to-Home: the autopilot sets the target velocity instead of the sticks
+        if (this.rth && this.fail.gps) this.cancelRth(); // no position: RTH can't navigate
+        const rth = this.rth ? this._rthTarget(p) : null;
+        const yawIn = mode === 'failsafe' ? 0 : inp.yaw;
+        if (rth) { dvx = rth.vx; dvz = rth.vz; }
         const cv = this.gpsCmdV;
         if (this.onGround) cv.set(this.vel.x, 0, this.vel.z); // nothing to ramp while sitting on the ground
         const ex_ = dvx - cv.x, ez_ = dvz - cv.z, en = Math.hypot(ex_, ez_);
@@ -387,7 +488,7 @@
         let tvx = cv.x, tvz = cv.z;
         // GPS position hold: once sticks are centred and the drone has slowed down, lock the position
         // and steer back to it, so gusts don't make it drift and sway.
-        const idle = Math.abs(sp) < 0.03 && Math.abs(sr) < 0.03 && !this.onGround;
+        const idle = Math.abs(sp) < 0.03 && Math.abs(sr) < 0.03 && !this.onGround && !rth;
         if (!idle) this.holdActive = false;
         else if (!this.holdActive && Math.hypot(this.vel.x, this.vel.z) < 0.7) {
           this.holdActive = true; this.holdPos.copy(this.pos);
@@ -408,6 +509,16 @@
           if (this.altHoldActive) tvy = clamp((this.altHold - this.pos.y) * 1.2, -1.5, 1.5);
         } else this.altHoldActive = false;
         if (mode === 'failsafe') tvy = -1.2;
+        // battery critical: the drone lands itself; the pilot can still steer it (not climb)
+        if (this.soc < (p.forceLandSoc ?? TUNING.forceLandSoc) && !this.onGround && p.gimbal) {
+          if (!this.forceLand) { this.forceLand = true; if (this.rth) { this.rth = null; } if (this.onEvent) this.onEvent('forceland'); }
+          tvy = Math.min(tvy, -1.5);
+          this.altHoldActive = false;
+        }
+        if (rth && !this.forceLand) {
+          tvy = rth.vy;
+          if (tvy < 0) tvy = Math.max(tvy, -(TUNING.landingSpeed + TUNING.landingSlowdown * Math.max(0, this.hgt ?? this.agl ?? 10)));
+        }
         // velocity PI -> acceleration
         const evx = tvx - this.vel.x, evz = tvz - this.vel.z, evy = tvy - this.vel.y;
         const landed = this.onGround && tvy <= 0.2;
@@ -431,18 +542,27 @@
         const ayRaw = evy * 3.5 + this.altI, ay = clamp(ayRaw, -6, 8);
         // altitude anti-windup: don't integrate while the demand is clamped
         if (ay !== ayRaw && !landed) this.altI = altI0;
+        if (this.fail.gps) {
+          // ATTI: the sticks set the tilt; no velocity or position feedback, so the drone drifts
+          // with the wind and coasts on after the sticks are released (altitude hold still works)
+          const am_ = G * Math.tan(TUNING.attiTilt * DEG);
+          ax = (fx * sx + rx * sy) * am_; az = (fz * sx + rz * sy) * am_;
+          this.velI.x = 0; this.velI.z = 0; this.holdActive = false;
+        }
         const af = ax * fx + az * fz, ar = ax * rx + az * rz;
         this._levelRates(landed ? 0 : -Math.atan(af / G), landed ? 0 : -Math.atan(ar / G), e.y, wt, 300);
         // heading hold (like a compass-stabilised camera drone): with the yaw stick centred, lock
         // the heading and steer back to it, so gusts and torque noise can't slowly turn the drone
-        if (Math.abs(inp.yaw) < 0.03 && !this.onGround) {
+        if (Math.abs(yawIn) < 0.03 && !this.onGround) {
           if (!this.headingHoldActive && Math.abs(this.w.y) < 10 * DEG) { this.headingHoldActive = true; this.headingHold = e.y; }
         } else this.headingHoldActive = false;
         if (this.headingHoldActive) {
           let he = this.headingHold - e.y;
           he -= Math.round(he / (2 * Math.PI)) * 2 * Math.PI;
           wt.y = clamp(he * 6, -30 * DEG, 30 * DEG);
-        } else wt.y = mode === 'failsafe' ? 0 : -stickExpo(inp.yaw) * TUNING.gpsYawRate;
+        } else wt.y = -stickExpo(yawIn) * TUNING.gpsYawRate;
+        // RTH: on the way back the nose turns towards home
+        if (rth && rth.yaw != null && !this.forceLand) wt.y = clamp(wrapPi(rth.yaw - e.y) * 2, -TUNING.gpsYawRate, TUNING.gpsYawRate);
         // collective from desired vertical accel, compensating tilt & battery sag
         const up = this._up.set(0, 1, 0).applyQuaternion(this.q);
         const tilt = Math.max(0.5, up.y);
@@ -456,10 +576,10 @@
         thr = clamp((uNeed - TUNING.motorIdle) / (1 - TUNING.motorIdle), 0, 1);
         if (landed) thr = Math.min(thr, 0.08);
         // auto-disarm after landing with stick held down
-        if (this.onGround && (inp.throttle < 0.12 || mode === 'failsafe') && Math.abs(this.vel.y) < 0.3) {
+        if (this.onGround && (inp.throttle < 0.12 || mode === 'failsafe' || this.forceLand || (rth && rth.phase === 'land')) && Math.abs(this.vel.y) < 0.3) {
           this.groundTimer += dt;
           // also after a failsafe auto-landing: otherwise the motors idle until the battery is flat
-          if (this.groundTimer > 1.5 && this.armed) { this.armed = false; if (this.onEvent) this.onEvent('autodisarm'); }
+          if (this.groundTimer > 1.5 && this.armed) { this.armed = false; this.rth = null; if (this.onEvent) this.onEvent('autodisarm'); }
         } else this.groundTimer = 0;
       }
 
@@ -467,12 +587,16 @@
       if (thr > 0.18) this.airmode = true;
       const errx = wt.x - this.w.x, erry = wt.y - this.w.y, errz = wt.z - this.w.z;
       const pidScale = this.airmode ? 1 : clamp(thr / 0.18, 0, 1);
-      if (!this.airmode || (this.onGround && thr < 0.15)) this.iTerm.multiplyScalar(0.9);
+      // on the ground (a slope, a roof) the attitude error can't be corrected: integrating it would
+      // wind the I-term up and tip the drone on take-off, so it waits until the drone is flying
+      if (!this.airmode || this.onGround) this.iTerm.multiplyScalar(0.9);
       else {
         // I-term relax (as in Betaflight): while the setpoint is changing fast (stick flicks) the
         // error is expected and transient, so don't integrate it - otherwise the I-term winds up
         // during the step and the rate overshoots when it is reached.
         const sp = this.spLP, a = Math.min(1, dt * 2 * Math.PI * 15);
+        const kff = TUNING.rateFF * a / dt; // = d(sp)/dt per unit of (wt - sp)
+        this.ff.set((wt.x - sp.x) * kff, (wt.y - sp.y) * kff, (wt.z - sp.z) * kff);
         sp.x += (wt.x - sp.x) * a; sp.y += (wt.y - sp.y) * a; sp.z += (wt.z - sp.z) * a;
         // Anti-windup: while the mixer is saturated (last step) the error can't be corrected
         // any faster, so integrating it would only cause overshoot later.
@@ -482,9 +606,10 @@
         this.iTerm.y = clamp(this.iTerm.y + erry * dt * p.rateI[1] * itermRelax(sat, wt.y - sp.y, erry), -20, 20);
         this.iTerm.z = clamp(this.iTerm.z + errz * dt * p.rateI[2] * itermRelax(sat, wt.z - sp.z, errz), -40, 40);
       }
-      const ax_ = (errx * p.rateP[0] + this.iTerm.x) * pidScale;
-      const ay_ = (erry * p.rateP[1] + this.iTerm.y) * pidScale;
-      const az_ = (errz * p.rateP[2] + this.iTerm.z) * pidScale;
+      if (!this.airmode || this.onGround) this.ff.set(0, 0, 0);
+      const ax_ = (errx * p.rateP[0] + this.iTerm.x + this.ff.x) * pidScale;
+      const ay_ = (erry * p.rateP[1] + this.iTerm.y + this.ff.y) * pidScale;
+      const az_ = (errz * p.rateP[2] + this.iTerm.z + this.ff.z) * pidScale;
       // gyroscopic feed-forward (w x Iw)
       const I = p.I, w = this.w;
       const tx = I[0] * ax_ + (w.y * I[2] * w.z - w.z * I[1] * w.y);
@@ -552,8 +677,13 @@
 
       // radio link quality vs distance from pilot
       const dist = Math.hypot(this.pos.x - this.home.x, this.pos.z - this.home.z);
-      this.rssi = clamp(1 - (dist - this.radioRange) / TUNING.radioFade, 0, 1);
-      if (this.rssi <= 0 && this.armed && !this.failsafe) { this.failsafe = true; if (this.onEvent) this.onEvent('failsafe'); }
+      this.rssi = this.fail.link ? 0 : clamp(1 - (dist - this.radioRange) / TUNING.radioFade, 0, 1);
+      if (this.rssi <= 0 && this.armed && !this.failsafe) {
+        this.failsafe = true;
+        if (this.onEvent) this.onEvent('failsafe');
+        // camera drones in GPS mode fly home by themselves (close to home they just land)
+        if (this.mode === 'beginner' && !this.rth && !this.onGround && dist > 20 && !this.fail.gps) this.startRth();
+      }
       if (this.failsafe && this.rssi > TUNING.failsafeRecoverRssi) this.failsafe = false;
 
       if (this.armed && !this.crashed) this._controller(dt, inp);
@@ -571,7 +701,7 @@
       let pw = 0;
       for (let i = 0; i < 4; i++) { const r = this.motor[i] * vfb; pw += r * r * r; }
       this.current = p.iidle * (this.armed ? 1 : 0.2) + p.imax * pw / 4 / vfb;
-      this.mah += this.current * dt / 3.6;
+      this.mah += this.current * dt / 3.6 + this.fail.drain / 100 * p.capacity * 1000 * dt;
       this.soc = Math.max(0, 1 - this.mah / (p.capacity * 1000));
       const cellOCV = lipoOCV(this.soc);
       this.voltage = Math.max(p.cells * 2.8, p.cells * cellOCV - this.current * p.rint);
@@ -588,13 +718,18 @@
       if (--this._surfN <= 0 || this._surfY === undefined) {
         this._surfN = 10;
         this._surfY = world.surfaceBelow ? world.surfaceBelow(this.pos.x, this.pos.y, this.pos.z) : -Infinity;
+        this._leeT = this._lee(terrain);
       }
       const hgt = Math.min(agl, this.pos.y - Math.min(this._surfY, this.pos.y));
       this.hgt = hgt;
       const hf = clamp(Math.log(Math.max(agl, 0.3) / 0.15) / Math.log(10 / 0.15), 0.15, 1.4);
-      const sigma = (this.windSpeed * 0.35 + 0.15) * this.turbulence;
-      this.gust.step(dt, sigma, 1.8);
-      this.wind.copy(this.windBase).add(this.gust.v).multiplyScalar(hf);
+      // lee of terrain: the mean wind drops and the air behind the ridge is rough (rotor turbulence:
+      // stronger, shorter gusts). Faded over 0.3 s, as it is sampled at ~50 Hz.
+      if (this.shelter < 0) this.shelter = this._leeT; else this.shelter += (this._leeT - this.shelter) * Math.min(1, dt / 0.3);
+      const sh = this.shelter;
+      const sigma = (this.windSpeed * (0.35 + TUNING.leeGust * sh) + 0.15) * this.turbulence;
+      this.gust.step(dt, sigma, 1.8 - 1.1 * sh);
+      this.wind.copy(this.windBase).multiplyScalar(1 - TUNING.leeShelter * sh).add(this.gust.v).multiplyScalar(hf);
 
       // relative air velocity in body frame
       const qi = this._qi.copy(this.q).invert();
@@ -625,7 +760,7 @@
       let rsum = 0;
       for (let i = 0; i < 4; i++) {
         // first-order motor response (faster spin-up than spin-down under braking)
-        const cmd = this.motorCmd[i];
+        const cmd = i === this.fail.motor ? 0 : this.motorCmd[i];
         const tau = cmd > this.motor[i] ? p.tau : p.tau * 1.3;
         this.motor[i] += (cmd - this.motor[i]) * Math.min(1, dt / tau);
         const r = this.motor[i] * vf;
@@ -656,6 +791,21 @@
       F.x -= 0.5 * RHO * p.cda[0] * sp * vb.x;
       F.y -= 0.5 * RHO * p.cda[1] * sp * vb.y;
       F.z -= 0.5 * RHO * p.cda[2] * sp * vb.z;
+      // aerodynamic moments, scaled by the thrust (relative to hover) the rotors are making:
+      // - blade flapping: edgewise airflow tilts the discs away from it, pitching the nose up in
+      //   forward flight and leaning the drone downwind in a crosswind (the pilot trims against it)
+      // - turbulence: the rotors meet different gusts, rocking the drone (an OU process, ~0.15 s)
+      const load = clamp(thrustNow / (p.mass * G), 0, 1.5);
+      if (load > 0.05) {
+        // up x (air flow = -vb): torque axis (-vb.z, 0, vb.x)
+        const kf = TUNING.flapAccel * load;
+        T.x += -vb.z * kf * p.I[0]; T.z += vb.x * kf * p.I[2];
+        const gt = this.gustT, gk = Math.sqrt(2 * dt / 0.15) * sigma * hf;
+        gt.x += -gt.x * dt / 0.15 + gk * gauss(); gt.z += -gt.z * dt / 0.15 + gk * gauss();
+        // (differential thrust x arm over inertia ~ m arm^2: bigger frames are rocked less)
+        const ga = TUNING.gustAccel * load * clamp(0.11 / p.arm, 0.3, 1.5);
+        T.x += gt.x * ga * p.I[0]; T.z += gt.z * ga * p.I[2];
+      }
       // rotational aero damping
       T.addScaledVector(this.w, -0.0006 * (1 + rsum));
 
@@ -666,25 +816,29 @@
 
       // ---- ground contacts
       this.onGround = false;
-      let impact = 0;
-      const pts = Drone.CONTACTS;
+      let impact = 0, impactOn = 'ground', faceHit = 0;
+      const pts = Drone.CONTACTS, tops = world.solidTopAt ? world : null;
       const n = this._n;
       for (let k = 0; k < pts.length; k++) {
         const c = pts[k];
         const rw = this._r.set(c[0] * p.arm * 1.15, c[1], c[2] * p.arm * 1.15).applyQuaternion(this.q);
         const px = this.pos.x + rw.x, py = this.pos.y + rw.y, pz = this.pos.z + rw.z;
-        const gh = terrain.heightAt(px, pz);
+        // the ground here: terrain, or the top of a building / box the point is resting on, which
+        // then supports the drone like the ground (torque, friction, flip checks), not just its centre
+        let gh = terrain.heightAt(px, pz), on = 'ground';
+        if (tops) { const st = tops.solidTopAt(px, py, pz, TUNING.topContactReach); if (st > gh) { gh = st; on = 'roof'; } }
         const depth = gh - py;
         if (depth <= 0) { this._anchor[k] = null; continue; }
         this.onGround = true;
-        terrain.normalAt(px, pz, n);
+        if (on === 'roof') n.set(0, 1, 0); else terrain.normalAt(px, pz, n);
         // point velocity = v + w_world x r
         const ww = this._ww.copy(this.w).applyQuaternion(this.q);
         const pvx = this.vel.x + (ww.y * rw.z - ww.z * rw.y);
         const pvy = this.vel.y + (ww.z * rw.x - ww.x * rw.z);
         const pvz = this.vel.z + (ww.x * rw.y - ww.y * rw.x);
         const vn = pvx * n.x + pvy * n.y + pvz * n.z;
-        if (-vn > impact) impact = -vn;
+        if (-vn > impact) { impact = -vn; impactOn = on; }
+        if (on === 'ground' && n.y < TUNING.steepFaceNy && -vn > faceHit) faceHit = -vn;
         const ms = p.mass / TUNING.contactRefMass, k_ = TUNING.contactStiffness * ms, d_ = TUNING.contactDamping * ms;
         let fn = k_ * depth - d_ * vn;
         if (fn < 0) fn = 0;
@@ -713,7 +867,9 @@
         Tw.x += rw.y * fz - rw.z * fy; Tw.y += rw.z * fx - rw.x * fz; Tw.z += rw.x * fy - rw.y * fx;
         if (c[3] && rsum > 0.6 && this.armed) this.crash('Flipped over: props hit the ground');
       }
-      if (impact > p.crashSpeed && !this.crashed) this.crash(`Hit the ground at ${impact.toFixed(1)} m/s`);
+      // a cliff or steep slope stops the drone like a wall, not like a (belly) landing
+      if (faceHit > TUNING.obstacleCrashSpeed && !this.crashed) this.crash(`Crashed into a steep slope at ${faceHit.toFixed(1)} m/s`);
+      if (impact > p.crashSpeed && !this.crashed) this.crash(`Hit the ${impactOn} at ${impact.toFixed(1)} m/s`);
       if (this.onGround && this.armed && !this.crashed) {
         const up = this._up.set(0, 1, 0).applyQuaternion(this.q);
         if (up.y < 0.2 && rsum > 0.5) this.crash('Crashed: landed upside down');
@@ -727,11 +883,14 @@
         if (top) {
           this.onGround = true;
           if (vn < 0) {
-            if (-vn > p.crashSpeed && !this.crashed) this.crash(`Hit the ${hit.kind === 'gate' ? 'gate' : 'roof'} at ${(-vn).toFixed(1)} m/s`);
-            // inelastic contact: cancel the approach velocity, Coulomb-like friction on the rest
+            const what = hit.kind === 'gate' ? 'gate' : hit.kind === 'boat' ? 'deck' : 'roof';
+            if (-vn > p.crashSpeed && !this.crashed) this.crash(`Hit the ${what} at ${(-vn).toFixed(1)} m/s`);
+            // inelastic contact: cancel the approach velocity, Coulomb-like friction on the rest,
+            // relative to the surface (a moving deck carries the drone along: hit.vx / hit.vz)
             this.vel.x -= vn * hit.nx; this.vel.y -= vn * hit.ny; this.vel.z -= vn * hit.nz;
-            const fr = Math.min(1, dt * 0.7 * G / Math.max(0.05, Math.hypot(this.vel.x, this.vel.z)));
-            this.vel.x *= 1 - fr; this.vel.z *= 1 - fr;
+            const svx = hit.vx || 0, svz = hit.vz || 0, rx = this.vel.x - svx, rz = this.vel.z - svz;
+            const fr = Math.min(1, dt * 0.7 * G / Math.max(0.05, Math.hypot(rx, rz)));
+            this.vel.x -= rx * fr; this.vel.z -= rz * fr;
           }
         } else if (vn < 0) {
           const speed = -vn;
@@ -764,10 +923,13 @@
       // ---- integrate rotational (body frame)
       const Tb = Tw.applyQuaternion(qi);
       const I = p.I, w = this.w;
-      const gx = w.y * I[2] * w.z - w.z * I[1] * w.y;
-      const gy = w.z * I[0] * w.x - w.x * I[2] * w.z;
-      const gz = w.x * I[1] * w.y - w.y * I[0] * w.x;
-      w.x += (Tb.x - gx) / I[0] * dt; w.y += (Tb.y - gy) / I[1] * dt; w.z += (Tb.z - gz) / I[2] * dt;
+      // Euler's equations, midpoint step: the gyroscopic term w x Iw is evaluated half a step ahead
+      // (explicit Euler made a free tumble gain energy)
+      const g0 = gyroTerm(I, w.x, w.y, w.z, this._g);
+      const h = dt * 0.5;
+      const mx = w.x + (Tb.x - g0.x) / I[0] * h, my = w.y + (Tb.y - g0.y) / I[1] * h, mz = w.z + (Tb.z - g0.z) / I[2] * h;
+      const g = gyroTerm(I, mx, my, mz, this._g);
+      w.x += (Tb.x - g.x) / I[0] * dt; w.y += (Tb.y - g.y) / I[1] * dt; w.z += (Tb.z - g.z) / I[2] * dt;
       if (this.onGround && !this.armed) w.multiplyScalar(0.97);
       const dq = this._q.set(w.x * dt * 0.5, w.y * dt * 0.5, w.z * dt * 0.5, 1);
       this.q.multiply(dq).normalize();

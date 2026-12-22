@@ -84,7 +84,7 @@
     input: { roll: 0, pitch: 0, yaw: 0, throttle: 0 },
     view: 'fpv', paused: false, loaded: false, quality: 'high', resScale: 1, slowT: 0, adaptT: 0,
     cfg: {}, acc: 0, lacc: 0, last: performance.now(), telemT: 0, lessonT: 0,
-    fps: 60, fpsAcc: 0, fpsN: 0, camPos: new V3(), camSmooth: new V3(), gimbalQ: new THREE.Quaternion(),
+    fps: 60, fpsAcc: 0, fpsN: 0, camPos: new V3(), camSmooth: new V3(), gimbalQ: new THREE.Quaternion(), losQ: new THREE.Quaternion(),
     staticT: 0, lessonStatus: null, lessonDone: false,
     // statistics: cumulative since load (never reset), plus per-attempt clock
     odo: 0, air: 0, airborne: false, airT: 0, gndT: 0, attemptT: 0, attemptOn: false,
@@ -148,6 +148,14 @@
         break;
       }
       case 'reset': resetDrone(); break;
+      case 'rth': {
+        // toggles: starts Return-to-Home, or cancels it (the pilot takes over)
+        if (state.replay) break;
+        if (d.rth) { d.cancelRth(); break; }
+        const err = d.startRth();
+        if (err) send({ t: 'event', e: 'rthfail', msg: err });
+        break;
+      }
       case 'view': state.view = VIEWS.includes(m.v) ? m.v : nextView(); send({ t: 'event', e: 'view', msg: state.view }); break;
       case 'mode':
         if (!MODES.includes(m.v)) break;
@@ -192,6 +200,9 @@
       let cp = null;
       for (const c of cps) if (c.lt <= t + 1e-9) cp = c;
       if (cp) { state.lesson.restore(cp.s); r.lt = cp.lt; } else { state.lesson.reset(); r.lt = 0; }
+      // failures a drill lesson struck are struck again as the lesson re-runs
+      const d = state.drone;
+      d.fail = { gps: false, link: false, motor: -1, drain: 0 }; d.forceLand = false; d.mah = 0;
     }
     advanceReplayLesson(t);
     r.t = t;
@@ -217,7 +228,7 @@
 
   function applyReplayPose(t) {
     const r = state.replay, d = state.drone, s = r.track.sample(t, r.s);
-    d.pos.copy(s.pos); d.q.copy(s.q); d.vel.copy(s.vel);
+    d.pos.copy(s.pos); d.q.copy(s.q); d.vel.copy(s.vel); d.w.copy(s.w);
     for (let i = 0; i < 4; i++) d.motor[i] = s.mot[i];
     d.agl = d.pos.y - state.world.terrain.heightAt(d.pos.x, d.pos.z);
     d.onGround = d.agl < 0.12 && Math.abs(d.vel.y) < 0.3;
@@ -271,13 +282,18 @@
     send({ t: 'event', e: 'respawn' });
   }
 
-  const EVENT_MSG = { failsafe: 'Signal lost! Failsafe', autodisarm: 'Landed: motors disarmed', disarmed: 'Disarmed' };
+  const EVENT_MSG = {
+    failsafe: 'Signal lost! Failsafe', autodisarm: 'Landed: motors disarmed', disarmed: 'Disarmed',
+    rth: 'Returning home', rthland: 'Home: landing', rthcancel: 'RTH cancelled: you have control',
+  };
 
   function load(m) {
     // One world per page: a duplicate 'load' would build a second scene and leak the first.
     if (state.loading || state.loaded) { console.warn('sim: ignoring duplicate load'); return; }
     state.loading = true;
-    state.quality = m.quality || 'high';
+    // ids index tables: only known ones (an id like 'constructor' would find Object.prototype's)
+    state.quality = ['low', 'medium', 'high'].includes(m.quality) ? m.quality : 'high';
+    const mapId = typeof m.map === 'string' && Object.prototype.hasOwnProperty.call(window.QTerrain.MAPS, m.map) ? m.map : 'hills';
     state.cfg = sanitizeCfg(m.cfg);
     try {
       makeRenderer(state.quality);
@@ -302,7 +318,9 @@
       try {
         await yieldUi();
         const scene = new THREE.Scene();
-        const world = new World(scene, { map: m.map || 'hills', quality: state.quality });
+        const time = Object.prototype.hasOwnProperty.call(QWorld.TIMES, m.time) ? m.time : 'noon';
+        const weather = Object.prototype.hasOwnProperty.call(QWorld.WEATHERS, m.weather) ? m.weather : 'clear';
+        const world = new World(scene, { map: mapId, quality: state.quality, time, weather });
         const lesson = createLesson(m.lesson || 'free');
         // the world steps take ~70 % of the load, shaders and the minimap the rest
         const steps = world.buildSteps(lesson);
@@ -317,10 +335,11 @@
         lesson.build(world);
         const drone = new Drone(world, state.cfg);
         drone.onCrash = (reason) => send({ t: 'event', e: 'crash', msg: reason });
-        drone.onEvent = (e) => send({ t: 'event', e, msg: EVENT_MSG[e] || '' });
+        // a replay re-runs the lesson, which may strike failures again: no messages for those
+        drone.onEvent = (e) => { if (!state.replay) send({ t: 'event', e, msg: EVENT_MSG[e] || '' }); };
         const model = buildDroneModel(state.cfg.preset || 'fpv');
         scene.add(model);
-        Object.assign(state, { scene, world, drone, model, lesson, view: m.view || 'fpv' });
+        Object.assign(state, { scene, world, drone, model, lesson, view: VIEWS.includes(m.view) ? m.view : 'fpv' });
         applyConfig();
         resetDrone();
         if (m.replay) {
@@ -362,6 +381,7 @@
   // ------------------------------------------------------------------ camera
   const tmpQ = new THREE.Quaternion(), tmpQ2 = new THREE.Quaternion(), tmpV = new V3(), tmpV2 = new V3(), tmpE = new THREE.Euler();
   const X_AXIS = new V3(1, 0, 0);
+  const LOS_BACK = 6; // line of sight: pilot stands this far behind the launch pad (m)
   function updateCamera(dt) {
     const d = state.drone, p = d.p;
     const fpv = state.view === 'fpv';
@@ -402,13 +422,23 @@
       camera.lookAt(tmpV2.copy(d.pos).add(tmpV.set(0, 0.15, 0)));
       camera.fov = 75;
     } else {
-      // line of sight: pilot standing behind the launch pad
-      const h = d.home;
-      camera.position.set(h.x, d.world.terrain.heightAt(h.x, h.z + 6) + 1.7, h.z + 6);
+      // line of sight: the pilot stands 6 m behind the launch pad (behind the drone's heading at
+      // take-off), eyes 1.7 m above the ground, and follows the drone with their head: a smooth turn,
+      // not a locked-on camera. The view narrows a little with distance, as a pilot concentrates on
+      // the drone, but never zooms in like binoculars: far away the drone is small, as it is for real.
+      const h = d.home, yaw = d.homeYaw || 0;
+      const px = h.x + Math.sin(yaw) * LOS_BACK, pz = h.z + Math.cos(yaw) * LOS_BACK;
+      camera.position.set(px, d.world.terrain.heightAt(px, pz) + 1.7, pz);
       camera.lookAt(d.pos);
+      const snap = state.losView !== true || state.camSmooth.lengthSq() === 0;
+      if (snap) state.losQ.copy(camera.quaternion);
+      else state.losQ.slerp(camera.quaternion, Math.min(1, dt * 9));
+      camera.quaternion.copy(state.losQ);
+      state.camSmooth.copy(camera.position);
       const dist = camera.position.distanceTo(d.pos);
-      camera.fov = Math.max(25, Math.min(60, 60 - (dist - 20) * 0.25));
+      camera.fov = Math.max(35, Math.min(55, 55 - (dist - 20) * 0.15));
     }
+    state.losView = state.view === 'los';
     camera.updateProjectionMatrix();
   }
 
@@ -491,6 +521,13 @@ load ms  ${perf.load}` : '');
     perf.phys = perf.upd = perf.draw = 0; perf.n = 0; perf.t = now;
   }
 
+  /** Compass bearing (deg, 0..359) the wind comes from; 0 in calm air. */
+  function windFrom(w) {
+    if (Math.hypot(w.x, w.z) < 0.05) return 0;
+    const b = Math.round(Math.atan2(-w.x, w.z) / DEG);
+    return (b + 360) % 360;
+  }
+
   const CHECKPOINT_S = 10;         // replay: lesson state saved this often (s)
   function frame(now) {
     requestAnimationFrame(frame);
@@ -550,7 +587,7 @@ load ms  ${perf.load}` : '');
     const tU0 = performance.now();
     updateCamera(dt);
     updateModel();
-    state.world.update(state.paused ? 0 : dt, camera.position, d.pos);
+    state.world.update(state.paused ? 0 : dt, camera.position, d.pos, d.wind);
 
     // video link degradation (FPV only)
     let noise = 0;
@@ -586,7 +623,8 @@ load ms  ${perf.load}` : '');
         thr: +d.thrBase.toFixed(3), armed: d.armed, mode: d.mode, dist: Math.round(Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z)),
         rssi: +d.rssi.toFixed(2), ft: +d.flightTime.toFixed(1), hdg: Math.round(d.heading), pitch: Math.round(tmpE.x / DEG), roll: Math.round(-tmpE.z / DEG),
         crashed: d.crashed, reason: d.crashReason, view: state.view, fps: Math.round(state.fps), res: +(renderer.getPixelRatio()).toFixed(2), sh: renderer.shadowMap.enabled, fs: d.failsafe, vrs: +(d.vrs || 0).toFixed(2),
-        wind: +d.wind.length().toFixed(1), ground: d.onGround,
+        wind: +d.wind.length().toFixed(1), wdir: windFrom(d.wind), ground: d.onGround, rth: d.rth ? d.rth.phase : undefined,
+        nogps: d.fail.gps || undefined, mout: d.fail.motor >= 0 || undefined, fland: d.forceLand || undefined,
         mot: d.motor.map(v => +v.toFixed(3)), // actual motor speeds 0..1, Betaflight order M1..M4
         rp: state.replay ? [+state.replay.t.toFixed(2), +state.replay.track.duration.toFixed(2), state.replay.playing ? 1 : 0, state.replay.speed] : undefined,
         in: state.replay ? [state.input.roll, state.input.pitch, state.input.yaw, state.input.throttle].map(v => +v.toFixed(3)) : undefined,
@@ -606,6 +644,7 @@ load ms  ${perf.load}` : '');
       keys.add(e.code);
       if (e.code === 'Space') command('arm');
       if (e.code === 'KeyR') command('reset');
+      if (e.code === 'KeyH') command('rth');
       if (e.code === 'KeyC') command('view', {});
       if (e.code === 'KeyM') { const ms = ['beginner', 'angle', 'horizon', 'acro']; command('mode', { v: ms[(ms.indexOf(state.drone.mode) + 1) % 4] }); console.log('mode', state.drone.mode); }
     });
@@ -623,7 +662,8 @@ load ms  ${perf.load}` : '');
       state.input.roll = ax('ArrowRight', 'ArrowLeft');
     }, 16);
     load({ map: params.get('map') || 'hills', lesson: params.get('lesson') || 'free', quality: params.get('q') || 'high', perf: params.get('perf') === '1',
-      cfg: { preset: params.get('preset') || 'fpv', mode: params.get('mode') || 'angle', wind: 3, turbulence: 0.5 }, view: params.get('view') || 'fpv' });
+      cfg: { preset: params.get('preset') || 'fpv', mode: params.get('mode') || 'angle', wind: 3, windDir: 325, turbulence: 0.5 }, view: params.get('view') || 'fpv',
+      time: params.get('time') || 'noon', weather: params.get('weather') || 'clear' });
   } else {
     send({ t: 'ready' });
   }

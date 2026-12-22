@@ -59,6 +59,12 @@
       g.fillRect(W(s.x) - w / 2, W(s.z) - dd / 2, w, dd);
       g.strokeRect(W(s.x) - w / 2, W(s.z) - dd / 2, w, dd);
     }
+    // structures (city blocks, warehouse, bando)
+    for (const f of world.footprints || []) {
+      g.fillStyle = f.color;
+      g.fillRect(W(f.x - f.w / 2), W(f.z - f.d / 2), Math.max(1, f.w / mpp), Math.max(1, f.d / mpp));
+      g.strokeRect(W(f.x - f.w / 2), W(f.z - f.d / 2), Math.max(1, f.w / mpp), Math.max(1, f.d / mpp));
+    }
     return canvas.toDataURL('image/jpeg', 0.85);
   }
 

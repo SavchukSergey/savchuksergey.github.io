@@ -48,7 +48,7 @@
       this.data = data;
       this.n = n;
       this.duration = this.n ? data[(this.n - 1) * STRIDE] / 1000 : 0;
-      this._qa = new THREE.Quaternion(); this._qb = new THREE.Quaternion();
+      this._qa = new THREE.Quaternion(); this._qb = new THREE.Quaternion(); this._dq = new THREE.Quaternion();
     }
 
     /** Fills `out` ({pos, q, vel, inp[4], mot[4]}) with the state at time t (s), clamped to the track. */
@@ -70,11 +70,22 @@
       for (let i = 0; i < 4; i++) { out.inp[i] = L(8 + i, 1000); out.mot[i] = L(12 + i, 100); }
       if (tb > ta) out.vel.set((D[b + 1] - D[a + 1]) / (tb - ta) * 10, (D[b + 2] - D[a + 2]) / (tb - ta) * 10, (D[b + 3] - D[a + 3]) / (tb - ta) * 10);
       else out.vel.set(0, 0, 0);
+      // body rates (rad/s, body frame) from the attitude change across the segment: lessons that
+      // read them (flips, tricks, smoothness) see what they saw in the live run
+      if (out.w) {
+        const dq = this._dq.copy(this._qa).invert().multiply(this._qb);
+        if (dq.w < 0) dq.set(-dq.x, -dq.y, -dq.z, -dq.w);
+        const s = Math.sqrt(dq.x * dq.x + dq.y * dq.y + dq.z * dq.z);
+        if (tb > ta && s > 1e-9) {
+          const k = 2 * Math.atan2(s, dq.w) / s / ((tb - ta) / 1000);
+          out.w.set(dq.x * k, dq.y * k, dq.z * k);
+        } else out.w.set(0, 0, 0);
+      }
       return out;
     }
   }
 
-  function makeSample() { return { pos: new V3(), q: new THREE.Quaternion(), vel: new V3(), inp: [0, 0, 0, 0], mot: [0, 0, 0, 0] }; }
+  function makeSample() { return { pos: new V3(), q: new THREE.Quaternion(), vel: new V3(), w: new V3(), inp: [0, 0, 0, 0], mot: [0, 0, 0, 0] }; }
 
   /** Spins the props of a model built by QDrone.buildDroneModel for the given motor speeds. */
   function animateProps(model, motors) {

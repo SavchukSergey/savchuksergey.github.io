@@ -32,7 +32,7 @@
         if (!window.onerror) report('The simulator failed to start: ' + e.message);
       });
       var v = new URLSearchParams(location.search).get('v');
-      var files = ['three.min.js', 'noise.js', 'terrain.js', 'world.js', 'drone.js', 'lessons.js', 'replay.js', 'audio.js', 'minimap.js', 'main.js'];
+      var files = ['three.min.js', 'noise.js', 'terrain.js', 'world.js', 'structures.js', 'drone.js', 'lessons.js', 'replay.js', 'audio.js', 'minimap.js', 'main.js'];
       for (var i = 0; i < files.length; i++) {
         document.write('<script src="' + files[i] + (v ? '?v=' + encodeURIComponent(v) : '') +
           '" onerror="qsimLoadFailed(\'' + files[i] + '\')"><\/script>');

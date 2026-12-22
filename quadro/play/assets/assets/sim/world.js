@@ -3,6 +3,7 @@
   'use strict';
   const { Terrain, MAPS, lin } = window.QTerrain;
   const { mulberry32 } = window.QNoise;
+  const DEG = Math.PI / 180;
 
   const NOISE_GLSL = `
     float qhash(vec2 p){ p = mod(p, 289.0); return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -110,6 +111,15 @@
     cactus: { trunk: 0.45, cb: 0, top: 3.2, cr: 0, cone: false },
   };
 
+  /** Flat, horizontal landing-pad disc (not added to the scene). */
+  function padMesh(color, radius) {
+    const pad = new THREE.Mesh(new THREE.CircleGeometry(radius || 2.2, 48),
+      new THREE.MeshStandardMaterial({ map: makePadTexture(color), roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+    pad.rotation.x = -Math.PI / 2;
+    pad.receiveShadow = true;
+    return pad;
+  }
+
   function makePadTexture(color) {
     const c = document.createElement('canvas'); c.width = c.height = 256;
     const g = c.getContext('2d');
@@ -127,6 +137,23 @@
   const TREE_CELL = 20;
   const treeCellKey = (gx, gz) => (gx + 32768) * 65536 + (gz + 32768);
 
+  // Time of day: sun elevation (deg), azimuth turn from the map's noon sun, colours, light levels.
+  // (dusk: the sun just below the horizon; the light comes from a little above it, dimly)
+  const TIMES = {
+    morning: { elev: 14, az: -70, sun: 0xffd8a8, top: 0x4a7cc6, horizon: 0xe4d6cc, fog: 0xd6d4d2, sunI: 0.8, hemiI: 0.85, cloudLight: 0.95 },
+    noon: null,
+    sunset: { elev: 4, az: 75, sun: 0xff8a40, top: 0x33508e, horizon: 0xf0a070, fog: 0xd4a088, sunI: 0.62, hemiI: 0.62, cloudLight: 0.85 },
+    dusk: { elev: -4, lightElev: 10, az: 85, sun: 0x8090c8, top: 0x0e1834, horizon: 0x5a4c6c, fog: 0x3c3c54, sunI: 0.16, hemiI: 0.5, cloudLight: 0.35 },
+  };
+  // Weather: cloud cover, how grey and dark the colours get, sun and sky light, fog, rain.
+  const WEATHERS = {
+    clear: {},
+    overcast: { cover: 0.97, grey: 0.55, dark: 0.92, sun: 0.28, hemi: 1.1, density: 0.0009 },
+    fog: { cover: 0.97, grey: 0.6, sun: 0.22, hemi: 1.05, density: 0.0095, haze: 0.9 },
+    rain: { cover: 0.98, grey: 0.65, dark: 0.8, sun: 0.18, hemi: 0.95, density: 0.0022, haze: 0.35, rain: 1 },
+    storm: { cover: 1, grey: 0.75, dark: 0.62, sun: 0.1, hemi: 0.85, density: 0.003, haze: 0.45, rain: 1.6 },
+  };
+
   class World {
     constructor(scene, opts) {
       this.scene = scene;
@@ -134,6 +161,8 @@
       this.quality = opts.quality || 'high';
       this.time = 0;
       this.colliders = [];  // boxes {min:Vector3,max:Vector3}
+      this.colliderGroups = []; // {min, max, list}: boxes of one cluster (structures.js), tested only near it
+      this.footprints = []; // structure outlines for the minimap {x, z, w, d, color}
       this.treeGrid = new Map();
       this.dynamic = [];    // objects with update(dt)
       this.custom = [];     // objects with collide(pos, radius)
@@ -164,30 +193,60 @@
         step('heights', 'Generating terrain…', 25, () => this.terrain.generateHeights()),
         step('terrain', 'Building the landscape…', 20, () => { this._setupAtmosphere(); this._setupTerrain(); }),
         step('objects', 'Adding water and buildings…', 3, () => {
-          this._setupWater(); this._setupBuildings(); this._setupPad(0, 0, '#ffb020'); this._setupCones();
+          this._setupWater(); this._setupBuildings();
+          if (this.def.structures) window.QStructures.build(this, this.def.structures);
+          this._setupPad(0, 0, '#ffb020'); this._setupCones();
         }),
         step('trees', 'Planting trees…', 12, () => this._setupVegetation()),
       ];
     }
 
     // --------------------------------------------------------------- atmosphere
+    /** The map's sky and light, changed by the time of day and the weather (opts.time, opts.weather). */
+    _atmosphere() {
+      const def = this.def, C = (h) => new THREE.Color(h);
+      const t = TIMES[this.opts.time] || null, w = WEATHERS[this.opts.weather] || WEATHERS.clear;
+      const a = {
+        top: C(t ? t.top : def.skyTop), horizon: C(t ? t.horizon : def.skyHorizon), fog: C(t ? t.fog : def.fog),
+        sunColor: C(t ? t.sun : def.sunColor), sunI: 3.2 * (t ? t.sunI : 1), hemiI: 1.15 * (t ? t.hemiI : 1),
+        density: def.fogDensity, cover: def.cloudCover, haze: 0, cloudLight: t ? t.cloudLight : 1, rain: w.rain || 0,
+      };
+      // the sun: the map's direction at noon; lower and turned east (morning) or west (evening)
+      const s0 = new THREE.Vector3(...def.sun).normalize();
+      const az = Math.atan2(s0.x, s0.z) + (t ? t.az * DEG : 0);
+      const el = t ? t.elev * DEG : Math.asin(s0.y), lel = t && t.lightElev != null ? t.lightElev * DEG : el;
+      const dir = (e) => new THREE.Vector3(Math.cos(e) * Math.sin(az), Math.sin(e), Math.cos(e) * Math.cos(az));
+      a.sunDir = dir(el); a.lightDir = dir(Math.max(lel, 4 * DEG));
+      // weather: clouds, greyer and darker colours, less sun, thicker air
+      if (w.cover != null) a.cover = w.cover;
+      const grey = (c) => { const l = c.r * 0.3 + c.g * 0.59 + c.b * 0.11; c.lerp(new THREE.Color(l, l, l), w.grey || 0).multiplyScalar(w.dark || 1); };
+      for (const k of ['top', 'horizon', 'fog']) grey(a[k]);
+      a.sunI *= w.sun ?? 1; a.hemiI *= w.hemi ?? 1;
+      if (w.density) a.density = Math.max(a.density, w.density);
+      a.haze = w.haze || 0;
+      if (w.haze) a.fog.lerp(a.horizon, 0.5);
+      a.cloudLight *= w.dark || 1;
+      return a;
+    }
+
     _setupAtmosphere() {
       const def = this.def, scene = this.scene;
-      this.sunDir = new THREE.Vector3(...def.sun).normalize();
-      scene.fog = new THREE.FogExp2(def.fog, def.fogDensity);
-      scene.background = new THREE.Color(def.fog);
+      const a = this.atmos = this._atmosphere();
+      this.sunDir = a.sunDir; this.lightDir = a.lightDir;
+      scene.fog = new THREE.FogExp2(a.fog, a.density);
+      scene.background = a.fog.clone();
 
       const skyMat = new THREE.ShaderMaterial({
         side: THREE.BackSide, depthWrite: false, fog: false,
         uniforms: {
-          top: { value: new THREE.Color(def.skyTop) }, horizon: { value: new THREE.Color(def.skyHorizon) },
-          fogc: { value: new THREE.Color(def.fog) },
-          sunDir: { value: this.sunDir }, sunColor: { value: new THREE.Color(def.sunColor) },
-          cover: { value: def.cloudCover }, time: { value: 0 },
+          top: { value: a.top }, horizon: { value: a.horizon },
+          fogc: { value: a.fog },
+          sunDir: { value: this.sunDir }, sunColor: { value: a.sunColor },
+          cover: { value: a.cover }, time: { value: 0 }, haze: { value: a.haze }, cloudLight: { value: a.cloudLight },
         },
         vertexShader: `varying vec3 vDir; void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }`,
         fragmentShader: `
-          uniform vec3 top, horizon, fogc, sunDir, sunColor; uniform float cover, time; varying vec3 vDir;
+          uniform vec3 top, horizon, fogc, sunDir, sunColor; uniform float cover, time, haze, cloudLight; varying vec3 vDir;
           ${NOISE_GLSL}
           void main(){
             vec3 d = normalize(vDir);
@@ -199,8 +258,10 @@
             float n = qfbm(uv * 1.6);
             float c = smoothstep(1.0 - cover - 0.05, 1.0 - cover + 0.35, n) * smoothstep(0.0, 0.2, d.y);
             vec3 cloud = mix(vec3(0.62, 0.66, 0.72), vec3(1.0), smoothstep(0.3, 0.9, n)) * (0.85 + 0.35 * pow(s, 4.0));
+            cloud *= cloudLight * mix(vec3(1.0), sunColor, 0.3);
             col = mix(col, cloud * mix(horizon, vec3(1.0), 0.6), c * 0.9);
-            col += sunColor * (pow(s, 900.0) * 30.0 * (1.0 - c) + pow(s, 10.0) * 0.25);
+            col += sunColor * (pow(s, 900.0) * 30.0 * (1.0 - c) + pow(s, 10.0) * 0.25) * smoothstep(-0.05, 0.02, sunDir.y + 0.04);
+            col = mix(col, fogc, haze);
             gl_FragColor = vec4(col, 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
@@ -211,10 +272,10 @@
       this.sky.renderOrder = -10; this.sky.frustumCulled = false;
       scene.add(this.sky);
 
-      const hemi = new THREE.HemisphereLight(def.skyHorizon, 0x6b5a40, 1.15);
+      const hemi = new THREE.HemisphereLight(a.horizon, new THREE.Color(0x6b5a40).multiplyScalar(Math.min(1, a.hemiI / 1.15)), a.hemiI);
       scene.add(hemi);
-      const sun = this.sun = new THREE.DirectionalLight(def.sunColor, 3.2);
-      sun.position.copy(this.sunDir).multiplyScalar(400);
+      const sun = this.sun = new THREE.DirectionalLight(a.sunColor, a.sunI);
+      sun.position.copy(this.lightDir).multiplyScalar(400);
       if (this.quality !== 'low') {
         sun.castShadow = true;
         const sz = this.quality === 'high' ? 2048 : 1024;
@@ -224,6 +285,39 @@
         sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6;
       }
       scene.add(sun); scene.add(sun.target);
+      if (a.rain && !def.indoor) this._setupRain(a.rain); // (the warehouse: the flying is under a roof)
+    }
+
+    /** Rain: streaks in a box that travels with the camera, moved on the GPU (no per-frame work but
+     *  one uniform); the count scales with the quality setting. */
+    _setupRain(k) {
+      const n = Math.round({ low: 900, medium: 2200, high: 4500 }[this.quality] * k);
+      const rnd = mulberry32(4242), base = new Float32Array(n * 6), end = new Float32Array(n * 2);
+      for (let i = 0; i < n; i++) {
+        const x = rnd(), y = rnd(), z = rnd();
+        base.set([x, y, z, x, y, z], i * 6); end[i * 2 + 1] = 1;
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(base, 3));
+      g.setAttribute('end', new THREE.BufferAttribute(end, 1));
+      this.rainMat = new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, fog: false,
+        uniforms: { cam: { value: new THREE.Vector3() }, fall: { value: new THREE.Vector3(0, -9, 0) }, time: { value: 0 }, opacity: { value: 0.42 + 0.12 * k } },
+        vertexShader: `
+          attribute float end; uniform vec3 cam, fall; uniform float time; varying float vA;
+          const vec3 BOX = vec3(70.0, 40.0, 70.0);
+          void main() {
+            vec3 p = position * BOX + fall * time;
+            p = mod(p - cam + BOX * 0.5, BOX) - BOX * 0.5 + cam;
+            p -= fall * 0.06 * end;             // the streak: where the drop was 60 ms ago
+            vA = 1.0 - smoothstep(15.0, 35.0, length(p - cam));
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+          }`,
+        fragmentShader: `uniform float opacity; varying float vA; void main() { gl_FragColor = vec4(0.78, 0.82, 0.88, opacity * vA); }`,
+      });
+      this.rain = new THREE.LineSegments(g, this.rainMat);
+      this.rain.frustumCulled = false;
+      this.scene.add(this.rain);
     }
 
     // --------------------------------------------------------------- terrain
@@ -261,8 +355,8 @@
         transparent: true, fog: true,
         extensions: { derivatives: true }, // fwidth() on WebGL1
         uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
-          time: { value: 0 }, top: { value: new THREE.Color(def.skyTop) }, horizon: { value: new THREE.Color(def.skyHorizon) },
-          deep: { value: new THREE.Color(0x1f4a5a) }, sunDir: { value: this.sunDir }, sunColor: { value: new THREE.Color(def.sunColor) },
+          time: { value: 0 }, top: { value: this.atmos.top.clone() }, horizon: { value: this.atmos.horizon.clone() },
+          deep: { value: new THREE.Color(0x1f4a5a).multiplyScalar(Math.min(1, this.atmos.hemiI / 1.15)) }, sunDir: { value: this.sunDir }, sunColor: { value: this.atmos.sunColor.clone().multiplyScalar(this.atmos.sunI / 3.2) },
         }]),
         vertexShader: `
           varying vec3 vW;
@@ -411,16 +505,14 @@
     }
 
     // --------------------------------------------------------------- pads, markers
-    _setupPad(x, z, color) {
-      const y = this.terrain.heightAt(x, z);
-      const pad = new THREE.Mesh(new THREE.CircleGeometry(2.2, 48),
-        new THREE.MeshStandardMaterial({ map: makePadTexture(color), roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
-      pad.rotation.x = -Math.PI / 2; pad.position.set(x, y + 0.03, z);
-      pad.receiveShadow = true;
+    _setupPad(x, z, color, radius) {
+      const pad = padMesh(color, radius);
+      pad.position.set(x, this.terrain.heightAt(x, z) + 0.03, z);
       this.scene.add(pad);
       return pad;
     }
-    addPad(x, z, color) { return this._setupPad(x, z, color || '#30d0ff'); }
+    /** A landing pad on the ground at (x, z); radius in metres (default: the H pad's 2.2 m). */
+    addPad(x, z, color, radius) { return this._setupPad(x, z, color || '#30d0ff', radius); }
 
     _setupCones() {
       const geo = merge([
@@ -487,7 +579,7 @@
     }
 
     // --------------------------------------------------------------- per frame
-    update(dt, camPos, focus) {
+    update(dt, camPos, focus, wind) {
       this.time += dt;
       this.skyMat.uniforms.time.value = this.time;
       if (this.waterMat) this.waterMat.uniforms.time.value = this.time;
@@ -497,7 +589,12 @@
       const snap = 2;
       const tx = Math.round(f.x / snap) * snap, ty = Math.round(f.y / snap) * snap, tz = Math.round(f.z / snap) * snap;
       this.sun.target.position.set(tx, ty, tz);
-      this.sun.position.set(tx, ty, tz).addScaledVector(this.sunDir, 400);
+      this.sun.position.set(tx, ty, tz).addScaledVector(this.lightDir, 400);
+      if (this.rainMat) {
+        const u = this.rainMat.uniforms;
+        u.cam.value.copy(camPos); u.time.value = this.time;
+        if (wind) u.fall.value.set(wind.x, -9, wind.z);
+      }
       const maxD = this.quality === 'low' ? 600 : this.quality === 'medium' ? 900 : 1100;
       for (const c of this.treeChunks) {
         const d = Math.hypot(c.userData.center.x - camPos.x, c.userData.center.z - camPos.z);
@@ -516,12 +613,23 @@
       for (const b of this.colliders) {
         if (x > b.min.x && x < b.max.x && z > b.min.z && z < b.max.z && b.max.y <= y + 0.05 && b.max.y > h) h = b.max.y;
       }
+      for (const g of this.colliderGroups) {
+        if (x < g.min.x || x > g.max.x || z < g.min.z || z > g.max.z) continue;
+        for (const b of g.list) {
+          if (x > b.min.x && x < b.max.x && z > b.min.z && z < b.max.z && b.max.y <= y + 0.05 && b.max.y > h) h = b.max.y;
+        }
+      }
       for (const r of this.roofs) {
         const dx = x - r.x, dz = z - r.z;
         const au = Math.abs(r.rot ? -dz : dx), av = Math.abs(r.rot ? dx : dz);
         if (au > r.across || av > r.along) continue;
         const surf = r.base + r.rise * (1 - au / r.across);
         if (surf <= y + 0.05 && surf > h) h = surf;
+      }
+      // moving platforms (lessons' boats): objects that can say how high their top is at (x, z)
+      for (const c of this.custom) {
+        const s = c.surfaceAt ? c.surfaceAt(x, z) : null;
+        if (s != null && s <= y + 0.05 && s > h) h = s;
       }
       return h;
     }
@@ -556,7 +664,22 @@
         }
       }
       const hit = this._hit;
-      for (const b of this.colliders) {
+      if (this._boxHit(this.colliders, pos, radius, hit)) return hit;
+      for (const g of this.colliderGroups) {
+        if (pos.x < g.min.x - radius || pos.x > g.max.x + radius || pos.y < g.min.y - radius || pos.y > g.max.y + radius ||
+            pos.z < g.min.z - radius || pos.z > g.max.z + radius) continue;
+        if (this._boxHit(g.list, pos, radius, hit)) return hit;
+      }
+      for (const r of this.roofs) if (this._collideRoof(r, pos, radius, hit)) return hit;
+      return null;
+    }
+
+    /** The first box of [list] the sphere (pos, radius) overlaps, pushed out along the axis of
+     *  smallest penetration, written to [hit]; false if none. */
+    _boxHit(list, pos, radius, hit) {
+      for (const b of list) {
+        // a centre above a wide box's top: the drone's contact points rest on it (solidTopAt)
+        if (pos.y >= b.max.y && b.max.x - b.min.x > radius && b.max.z - b.min.z > radius) continue;
         if (pos.x > b.min.x - radius && pos.x < b.max.x + radius && pos.y > b.min.y - radius && pos.y < b.max.y + radius &&
             pos.z > b.min.z - radius && pos.z < b.max.z + radius) {
           // push out along the axis of smallest penetration (no allocation: runs at 500 Hz)
@@ -567,15 +690,33 @@
           if ((q = pos.z - (b.min.z - radius)) < depth) { depth = q; nx = 0; ny = 0; nz = -1; }
           if ((q = b.max.z + radius - pos.z) < depth) { depth = q; nx = 0; ny = 0; nz = 1; }
           hit.kind = b.kind || 'building'; hit.nx = nx; hit.ny = ny; hit.nz = nz; hit.depth = depth;
-          return hit;
+          return true;
         }
       }
-      for (const r of this.roofs) if (this._collideRoof(r, pos, radius, hit)) return hit;
-      return null;
+      return false;
+    }
+
+    /** The top of the highest box (building, rack, crate...) whose footprint holds (x, z) and whose
+     *  top is at most [reach] above y while the box is not above the point: the surface a drone's
+     *  contact point at (x, y, z) rests on. -Infinity if none. */
+    solidTopAt(x, y, z, reach) {
+      let h = World._topIn(this.colliders, x, y, z, reach, -Infinity);
+      for (const g of this.colliderGroups) {
+        if (x < g.min.x || x > g.max.x || z < g.min.z || z > g.max.z || y < g.min.y || y > g.max.y + reach) continue;
+        h = World._topIn(g.list, x, y, z, reach, h);
+      }
+      return h;
+    }
+
+    static _topIn(list, x, y, z, reach, h) {
+      for (const b of list) {
+        if (x > b.min.x && x < b.max.x && z > b.min.z && z < b.max.z && b.min.y <= y && b.max.y <= y + reach && b.max.y > h) h = b.max.y;
+      }
+      return h;
     }
 
     addCollider(min, max, kind) { this.colliders.push({ min, max, kind }); }
   }
 
-  window.QWorld = { World, MAPS, part, merge, M };
+  window.QWorld = { World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS };
 })();

@@ -23,6 +23,28 @@
     red3: lin(0x8c4529), pale: lin(0xd9b98c), mud: lin(0x6b5a3e),
   };
 
+  // City street grid (structures.js builds the blocks): streets every 64 m, 16 m wide, along x and
+  // z through the origin; the four blocks around the H pad (an intersection) are a park.
+  const CITY = { pitch: 64, street: 8, blocks: 3 };
+  /** Distance (m) from (x, z) to the nearest street centre line; inside the city; in the park. */
+  function cityCell(x, z) {
+    const P = CITY.pitch;
+    const dx = Math.abs(x - P * Math.round(x / P)), dz = Math.abs(z - P * Math.round(z / P));
+    const bi = Math.floor(x / P), bj = Math.floor(z / P);
+    const inside = Math.abs(x) < P * CITY.blocks + CITY.street && Math.abs(z) < P * CITY.blocks + CITY.street;
+    return { street: Math.min(dx, dz), inside, park: (bi === -1 || bi === 0) && (bj === -1 || bj === 0) };
+  }
+  // far surroundings of the flat maps: fields rising to low hills
+  const farHills = (N, x, z, r0) => {
+    const r = Math.hypot(x, z);
+    return 2 * N.fbm(x / 200, z / 200, 3) * smoothstep(r0 - 40, r0 + 60, r) + 70 * smoothstep(r0 + 150, r0 + 800, r) * (0.55 + 0.45 * N.fbm(x / 500, z / 500, 4));
+  };
+  const fieldColor = (N, x, z, out) => {
+    const n1 = N.n2(x / 180, z / 180), n2 = N.n2(x / 35 + 40, z / 35);
+    mix3(C.grass1, C.grass2, clamp(0.5 + 0.6 * n1, 0, 1), out);
+    mix3(out, C.dryGrass, clamp(n1 * n2 * 1.5 + 0.1, 0, 0.6), out);
+  };
+
   const MAPS = {
     hills: {
       name: 'Green Hills',
@@ -56,6 +78,105 @@
         return N.n2(x / 160, z / 160 + 20) > -0.1 ? 'broad' : 'pine';
       },
       buildings: 7,
+    },
+    city: {
+      name: 'City Blocks',
+      seed: 2025,
+      water: -1000,
+      sun: [0.4, 0.66, 0.3],
+      skyTop: 0x4a80c8, skyHorizon: 0xc8d6e2, fog: 0xc6d0da, fogDensity: 0.0008,
+      sunColor: 0xfff0dc, cloudCover: 0.4,
+      structures: 'city',
+      raw(N, x, z) { return cityCell(x, z).inside ? 0 : farHills(N, x, z, 230); },
+      color(N, x, z, h, slope, out) {
+        const c = cityCell(x, z);
+        if (!c.inside) return fieldColor(N, x, z, out);
+        if (c.street < CITY.street) { out[0] = 0.046; out[1] = 0.048; out[2] = 0.053; return out; } // asphalt
+        if (c.park && c.street > CITY.street + 3) {
+          mix3(C.grass1, C.grass2, clamp(0.5 + 0.5 * N.n2(x / 40, z / 40), 0, 1), out); return out;
+        }
+        const p = lin(0x9c9890), q = lin(0x8a8680); // pavement, paving
+        return mix3(p, q, smoothstep(CITY.street + 2, CITY.street + 3, c.street) * (0.6 + 0.4 * N.n2(x / 9, z / 9)), out);
+      },
+      vegetation(N, x, z, h, slope, rnd) {
+        const c = cityCell(x, z);
+        if (c.inside) return c.park && c.street > CITY.street + 6 && rnd < 0.35 ? 'broad' : null;
+        return rnd < 0.12 + 0.25 * smoothstep(0, 0.4, N.n2(x / 150, z / 150)) ? (N.n2(x / 90, z / 90) > 0 ? 'broad' : 'pine') : null;
+      },
+      buildings: 0,
+    },
+    warehouse: {
+      name: 'Warehouse',
+      seed: 3131,
+      water: -1000,
+      sun: [0.5, 0.6, 0.3],
+      skyTop: 0x4a80c8, skyHorizon: 0xc8d6e2, fog: 0xc6d0da, fogDensity: 0.0006,
+      sunColor: 0xfff0dc, cloudCover: 0.4,
+      structures: 'warehouse',
+      indoor: true,
+      raw(N, x, z) { return Math.abs(x) < 120 && Math.abs(z) < 120 ? 0 : farHills(N, x, z, 160); },
+      color(N, x, z, h, slope, out) {
+        if (Math.abs(x) < 120 && Math.abs(z) < 120) {
+          const yard = !(x > -30 && x < 30 && z > -70 && z < 8);
+          return mix3(lin(yard ? 0x55575a : 0xa8a49c), lin(yard ? 0x4a4c4f : 0x9a968e), 0.5 + 0.5 * N.n2(x / 6, z / 6), out);
+        }
+        return fieldColor(N, x, z, out);
+      },
+      vegetation(N, x, z, h, slope, rnd) {
+        if (Math.abs(x) < 130 && Math.abs(z) < 130) return null;
+        return rnd < 0.15 ? 'broad' : null;
+      },
+      buildings: 0,
+    },
+    bando: {
+      name: 'Bando',
+      seed: 6161,
+      water: -1000,
+      sun: [-0.45, 0.55, 0.4],
+      skyTop: 0x5582bd, skyHorizon: 0xcfd4d6, fog: 0xc8ccce, fogDensity: 0.0007,
+      sunColor: 0xfff0e0, cloudCover: 0.55,
+      structures: 'bando',
+      raw(N, x, z) {
+        const site = Math.abs(x) < 60 && z > -90 && z < 20;
+        return site ? 0 : 1.2 * N.fbm(x / 60, z / 60, 3) * smoothstep(0, 40, Math.hypot(x, z + 35) - 50) + farHills(N, x, z, 300);
+      },
+      color(N, x, z, h, slope, out) {
+        const n1 = N.n2(x / 25, z / 25), n2 = N.n2(x / 7 + 4, z / 7);
+        mix3(C.dirt, C.mud, clamp(0.5 + 0.5 * n1, 0, 1), out);
+        mix3(out, C.dryGrass, smoothstep(0.1, 0.6, n2) * 0.7, out);
+        mix3(out, lin(0x7c7a74), smoothstep(0.3, 0.6, -n1) * 0.6 * (1 - smoothstep(60, 90, Math.hypot(x, z + 40))), out); // old concrete
+        return out;
+      },
+      vegetation(N, x, z, h, slope, rnd) {
+        if (Math.abs(x) < 45 && z > -75 && z < 12) return null;
+        const p = 0.05 + 0.35 * smoothstep(80, 200, Math.hypot(x, z));
+        return rnd < p ? (rnd < p * 0.4 ? 'shrub' : 'broad') : null;
+      },
+      buildings: 0,
+    },
+    forest: {
+      name: 'Dense Forest',
+      seed: 9090,
+      water: -1000,
+      sun: [0.3, 0.7, 0.45],
+      skyTop: 0x3f7fd0, skyHorizon: 0xbcd6ee, fog: 0xbcd0c4, fogDensity: 0.0009,
+      sunColor: 0xfff1dc, cloudCover: 0.5,
+      raw(N, x, z) { return 12 * N.fbm(x / 400, z / 400, 4) + 3 * N.fbm(x / 70, z / 70, 3) + 120 * smoothstep(800, 1150, Math.hypot(x, z)) * N.ridged(x / 600, z / 600, 4); },
+      color(N, x, z, h, slope, out) {
+        const n1 = N.n2(x / 60, z / 60), n2 = N.n2(x / 12 + 3, z / 12);
+        mix3(C.grass3, lin(0x3e5a26), clamp(0.5 + 0.5 * n1, 0, 1), out);
+        mix3(out, lin(0x5a4a32), smoothstep(0.2, 0.7, n2) * 0.5, out); // needles and soil
+        mix3(out, C.rock, smoothstep(0.4, 0.6, slope), out);
+        return out;
+      },
+      vegetation(N, x, z, h, slope, rnd) {
+        if (slope > 0.5) return null;
+        const dense = 1 - smoothstep(450, 650, Math.hypot(x, z));
+        const p = 0.25 + 0.6 * dense;
+        if (rnd > p) return null;
+        return N.n2(x / 70, z / 70 + 5) > -0.25 ? 'pine' : 'broad';
+      },
+      buildings: 0,
     },
     alpine: {
       name: 'Alpine Valley',
@@ -144,7 +265,7 @@
   class Terrain {
     constructor(mapId, quality) {
       this.extent = FAR_SIZE / 2; // the world (far mesh) ends this far from the centre
-      this.def = MAPS[mapId] || MAPS.hills;
+      this.def = Object.prototype.hasOwnProperty.call(MAPS, mapId) ? MAPS[mapId] : MAPS.hills;
       this.N = new Noise(this.def.seed);
       this.size = 2400;
       this.half = this.size / 2;
@@ -346,5 +467,5 @@
     reserve(x, z, r) { (this.reserved = this.reserved || []).push({ x, z, r }); }
   }
 
-  window.QTerrain = { Terrain, MAPS, lin };
+  window.QTerrain = { Terrain, MAPS, lin, CITY, cityCell };
 })();
