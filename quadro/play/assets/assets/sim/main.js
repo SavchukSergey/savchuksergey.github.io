@@ -22,12 +22,15 @@
     if (e.source !== window.parent || e.origin !== location.origin) return;
     if (typeof e.data === 'string' && e.data[0] === '{') window.simReceive(e.data);
   });
-  // An error inside the frame loop repeats every frame: report it once, and at most one error a
-  // second, so the app is not flooded (it shows the first one until dismissed anyway).
-  let lastErr = '', lastErrT = -1e9;
+  // An error inside the frame loop repeats every frame: the same one is reported once in 10 s,
+  // and at most 5 different ones a second, so the app is not flooded - but a different, real
+  // error (a failed load right after a context loss) still gets through.
+  let lastErr = '', lastErrT = -1e9, burstT = -1e9, burst = 0;
   function reportError(msg) {
     const now = Date.now();
-    if ((msg === lastErr && now - lastErrT < 10000) || now - lastErrT < 1000) return;
+    if (msg === lastErr && now - lastErrT < 10000) return;
+    if (now - burstT > 1000) { burstT = now; burst = 0; }
+    if (++burst > 5) return;
     lastErr = msg; lastErrT = now;
     send({ t: 'error', msg });
   }
@@ -60,7 +63,10 @@
       audio.silence();
       reportError(window.QI18n.t('gfxLost'));
     });
-    renderer.domElement.addEventListener('webglcontextrestored', () => { state.gfxLost = false; state.last = performance.now(); });
+    renderer.domElement.addEventListener('webglcontextrestored', () => {
+      state.gfxLost = false; state.last = performance.now(); state.dirty = true;
+      send({ t: 'event', e: 'gfxRestored', msg: '' }); // the app takes its "graphics lost" banner down
+    });
     camera.near = 0.05;
     camera.far = logDepth ? 12000 : 6000;
     camera.updateProjectionMatrix();
@@ -124,6 +130,7 @@
     switch (m.t) {
       case 'load': load(m); break;
       case 'input':
+        if (state.replay) break; // a replay flies the recorded sticks, not the app's
         // clamp: one absurd value (e.g. 1e100) would otherwise turn the motor state into NaN for good
         state.input.roll = stick(m.r, -1); state.input.pitch = stick(m.p, -1); state.input.yaw = stick(m.y, -1); state.input.throttle = stick(m.th, 0);
         break;
@@ -239,21 +246,45 @@
       const cps = r.cps || (r.cps = []);
       let cp = null;
       for (const c of cps) if (c.lt <= t + 1e-9) cp = c;
-      if (cp) { state.lesson.restore(cp.s); r.lt = cp.lt; } else { state.lesson.reset(); r.lt = 0; }
+      if (cp) { state.lesson.restore(cp.s); r.lk = cp.lk; } else { state.lesson.reset(); r.lk = 0; }
+      r.lt = r.lk * LESSON_DT;
       // failures a drill lesson struck are struck again as the lesson re-runs
       const d = state.drone;
       d.fail = { gps: false, link: false, motor: -1, drain: 0 }; d.forceLand = false; d.mah = 0;
     }
-    advanceReplayLesson(t);
-    r.t = t;
-    applyReplayPose(t);
+    // the picture jumps there at once; the lesson catches up in slices of SEEK_BUDGET_MS a frame
+    // (10 min of target hunt re-ran 1.25 s on a desktop in one go: seconds of a frozen tablet)
+    r.seekTo = t; r.t = t;
+    continueSeek(); // (caught up at once: the pose at t is applied there)
+    if (r.seekTo != null) applyPoseOnly(t);
     state.camSmooth.set(0, 0, 0);
   }
 
-  function advanceReplayLesson(t) {
+  const SEEK_BUDGET_MS = 30;
+  /** Re-runs the replay's lesson towards r.seekTo for at most SEEK_BUDGET_MS; done: no seekTo. */
+  function continueSeek() {
+    const r = state.replay, t0 = performance.now();
+    advanceReplayLesson(r.seekTo, () => performance.now() - t0 > SEEK_BUDGET_MS);
+    if ((r.lk + 1) * LESSON_DT > r.seekTo + 1e-9) {
+      r.seekTo = null;
+      applyReplayPose(r.t);
+    }
+  }
+
+  /** The recorded pose at t, drawn while the lesson is still catching up with it. */
+  function applyPoseOnly(t) {
+    const r = state.replay, d = state.drone, s = r.track.sample(t, r.s);
+    d.pos.copy(s.pos); d.q.copy(s.q); d.vel.copy(s.vel); d.w.copy(s.w);
+  }
+
+  function advanceReplayLesson(t, outOfTime) {
     const r = state.replay, d = state.drone;
-    while (r.lt + LESSON_DT <= t + 1e-9) {
-      r.lt += LESSON_DT;
+    let k = 0;
+    // the lesson clock counts whole ticks (k * LESSON_DT, as in the live run): a running sum of
+    // 0.016 drifts off the recorded tick times and lands a hair past a respawn
+    while ((r.lk + 1) * LESSON_DT <= t + 1e-9) {
+      if (outOfTime && ++k % 64 === 0 && outOfTime()) return;
+      r.lt = ++r.lk * LESSON_DT;
       applyReplayPose(r.lt);
       // objectives light up as in the original run; results are not reported, and a respawn needs
       // nothing: the recording already has the drone back on the pad
@@ -261,7 +292,7 @@
       // checkpoints every 10 s, so seeking back re-runs at most 10 s of the lesson
       if (state.lesson.snapshot) {
         const cps = r.cps || (r.cps = []), last = cps.length ? cps[cps.length - 1].lt : 0;
-        if (r.lt - last >= CHECKPOINT_S - 1e-9) cps.push({ lt: r.lt, s: state.lesson.snapshot() });
+        if (r.lt - last >= CHECKPOINT_S - 1e-9) cps.push({ lt: r.lt, lk: r.lk, s: state.lesson.snapshot() });
       }
     }
   }
@@ -284,6 +315,12 @@
 
   function replayStep(dt) {
     const r = state.replay;
+    if (r.seekTo != null) {
+      // still catching up with a seek: playing waits, and the frames keep coming until done
+      continueSeek();
+      state.dirty = true;
+      return;
+    }
     if (r.playing) {
       const step = dt * r.speed;
       r.t = Math.min(r.track.duration, r.t + step);
@@ -338,11 +375,15 @@
   function load(m) {
     // One world per page: a duplicate 'load' would build a second scene and leak the first.
     if (state.loading || state.loaded) { console.warn('sim: ignoring duplicate load'); return; }
+    // after a failed load the page is spent (its renderer may hold a context): the app starts a new one
+    if (state.loadFailed) { reportError(window.QI18n.t('loadAgain')); return; }
     state.loading = true;
     window.QI18n.setLang(m.lang); // the app's language for everything the simulator says
     // ids index tables: only known ones (an id like 'constructor' would find Object.prototype's)
     state.quality = ['low', 'medium', 'high'].includes(m.quality) ? m.quality : 'high';
     const mapId = typeof m.map === 'string' && Object.prototype.hasOwnProperty.call(window.QTerrain.MAPS, m.map) ? m.map : 'hills';
+    // an id this simulator doesn't know (a page older than the app): flown on the default, but said
+    if (m.map !== undefined && mapId !== m.map) reportError(window.QI18n.t('unknownId', { id: String(m.map) }));
     state.cfg = sanitizeCfg(m.cfg);
     try {
       makeRenderer(state.quality);
@@ -383,6 +424,7 @@
         const weather = Object.prototype.hasOwnProperty.call(QWorld.WEATHERS, m.weather) ? m.weather : 'clear';
         const world = new World(scene, { map: mapId, quality: state.quality, time, weather });
         const lesson = createLesson(m.lesson || 'free');
+        if (m.lesson && lesson.id !== m.lesson) reportError(window.QI18n.t('unknownId', { id: String(m.lesson) }));
         // the world steps take ~70 % of the load, shaders and the minimap the rest
         const steps = world.buildSteps(lesson);
         const total = steps.reduce((a, st) => a + st.weight, 0);
@@ -434,8 +476,9 @@
         send({ t: 'loaded', map: world.def.name, trees: world.treeCount });
       } catch (e) {
         if (e === DISPOSED) return; // nobody is waiting for this world any more
-        console.error(e);
-        reportError(String(e && e.stack || e));
+        console.error(e); // (the stack goes to the console; the pilot gets the message)
+        state.loadFailed = true;
+        reportError(String(e && e.message || e));
       } finally {
         state.loading = false;
       }
@@ -505,7 +548,13 @@
       camera.fov = Math.max(35, Math.min(55, 55 - (dist - 20) * 0.15));
     }
     state.losView = state.view === 'los';
-    if (!embedded && state.shot) {
+    const shotView = !embedded && state.shot && state.lesson.shotView ? state.lesson.shotView(d.world) : null;
+    if (shotView) {
+      // standalone ?shot=1 with a lesson: the picture of the lesson for its card (lessons.js)
+      camera.position.fromArray(shotView.from);
+      camera.lookAt(tmpV.fromArray(shotView.at));
+      camera.fov = 60;
+    } else if (!embedded && state.shot) {
       // standalone ?shot=1: a still of the map for the Free flight picker, from behind and above the pad
       tmpE.setFromQuaternion(d.q, 'YXZ');
       const yaw = tmpE.y, sx = Math.sin(yaw), cz = Math.cos(yaw);
@@ -656,7 +705,7 @@ load ms  ${perf.load}` : '');
 
     const tP0 = performance.now();
     if (state.replay) {
-      if (!state.paused) replayStep(dt);
+      if (!state.paused || state.replay.seekTo != null) replayStep(dt);
     } else if (!state.paused) {
       // Physics, the attempt clock and the lessons advance together, step by step: a lesson ticks
       // every LESSON_STEPS steps on the pose of that very moment, at attempt time k * LESSON_DT -

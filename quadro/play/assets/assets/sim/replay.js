@@ -18,6 +18,7 @@
   }
   const RATE = 20;                 // samples per second (at first: halved each time the recording fills up)
   const MAX_SAMPLES = 20 * 60 * 10; // 10 minutes at the full rate
+  const JUMP_MS = 10;              // samples closer than this are the two ends of a jump (a respawn)
   const MAX_DURATION = 3 * 3600;   // s: longer than any attempt; guards against corrupt times
 
   class Recorder {
@@ -53,7 +54,7 @@
       const D = this.data, n = this.length, out = [];
       const t = (i) => D[i * STRIDE];
       for (let i = 0; i < n; i++) {
-        const jump = (i > 0 && t(i) - t(i - 1) < 10) || (i < n - 1 && t(i + 1) - t(i) < 10);
+        const jump = (i > 0 && t(i) - t(i - 1) < JUMP_MS) || (i < n - 1 && t(i + 1) - t(i) < JUMP_MS);
         if (i % 2 === 0 || i === n - 1 || jump) for (let k = 0; k < STRIDE; k++) out.push(D[i * STRIDE + k]);
       }
       this.data = out;
@@ -102,7 +103,9 @@
       for (let i = 0; i < 4; i++) { out.inp[i] = L(8 + i, 1000); out.mot[i] = L(12 + i, 100); }
       // the state at the sample at or before t (flags don't interpolate); -1: not recorded
       out.flags = STRIDE > 16 ? D[(ms >= tb ? b : a) + 16] : -1;
-      if (tb > ta) out.vel.set((D[b + 1] - D[a + 1]) / (tb - ta) * 10, (D[b + 2] - D[a + 2]) / (tb - ta) * 10, (D[b + 3] - D[a + 3]) / (tb - ta) * 10);
+      // the two ends of a jump (a respawn, 1 ms apart) are no motion: the drone rests before and after
+      const moving = tb - ta >= JUMP_MS;
+      if (moving) out.vel.set((D[b + 1] - D[a + 1]) / (tb - ta) * 10, (D[b + 2] - D[a + 2]) / (tb - ta) * 10, (D[b + 3] - D[a + 3]) / (tb - ta) * 10);
       else out.vel.set(0, 0, 0);
       // body rates (rad/s, body frame) from the attitude change across the segment: lessons that
       // read them (flips, tricks, smoothness) see what they saw in the live run
@@ -110,7 +113,7 @@
         const dq = this._dq.copy(this._qa).invert().multiply(this._qb);
         if (dq.w < 0) dq.set(-dq.x, -dq.y, -dq.z, -dq.w);
         const s = Math.sqrt(dq.x * dq.x + dq.y * dq.y + dq.z * dq.z);
-        if (tb > ta && s > 1e-9) {
+        if (moving && s > 1e-9) {
           const k = 2 * Math.atan2(s, dq.w) / s / ((tb - ta) / 1000);
           out.w.set(dq.x * k, dq.y * k, dq.z * k);
         } else out.w.set(0, 0, 0);
@@ -150,6 +153,8 @@
   class Ghost {
     constructor(scene, rec, buildModel) {
       this.track = new Track(rec);
+      // an empty recording has no path: its ghost would sit at the world origin
+      if (!this.track.n) throw new Error(window.QI18n.t('replayEmpty'));
       this.model = buildModel(rec.preset || 'fpv');
       const tint = new THREE.Color(0x7fe8ff);
       this.model.traverse((o) => {

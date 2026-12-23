@@ -83,7 +83,9 @@
       const d = Math.hypot(dx, dy, dz);
       if (d >= this.tube + r) return null;
       const h = this._hit || (this._hit = { kind: 'gate', nx: 0, ny: 0, nz: 0, depth: 0 }); // reused: 500 Hz
-      h.nx = dx / d; h.ny = dy / d; h.nz = dz / d; h.depth = this.tube + r - d;
+      // (exactly on the tube's centre circle: no direction from it, push out along the gate's axis)
+      if (d > 1e-9) { h.nx = dx / d; h.ny = dy / d; h.nz = dz / d; } else { h.nx = this.n.x; h.ny = this.n.y; h.nz = this.n.z; }
+      h.depth = this.tube + r - d;
       return h;
     }
   }
@@ -107,6 +109,25 @@
     /** Lesson-specific objective logic; returns {text, progress, done?, score?} or null. */
     update(dt, d) { return null; }
     markers() { return []; }
+    /** The camera for the lesson's picture in the app (?shot=1): {from, at} ([x, y, z] each), or
+     *  null for the map's own view from behind the pad. By default: 34 m short of the first
+     *  objective, coming from the pad, 18 m up. */
+    shotView(world) {
+      const m = this.markers();
+      if (!m.length) return null;
+      const t = world.terrain, [x, z] = m[0], sx = this.spawn.x, sz = this.spawn.z;
+      const L = Math.hypot(x - sx, z - sz);
+      if (L < 15) return null;
+      // high enough to look over the trees and barns near the camera
+      const fx = x - (x - sx) / L * 34, fz = z - (z - sz) / L * 34, gy = t.heightAt(x, z);
+      return { from: [fx, Math.max(t.heightAt(fx, fz), gy) + 18, fz], at: [x, gy + 4, z] };
+    }
+    /** A camera `back` m from (x, y, z) towards the lesson's pad, `up` m above it, looking at it. */
+    shotAt(world, x, y, z, back, up, lookUp = 0) {
+      const sx = this.spawn.x, sz = this.spawn.z, L = Math.hypot(x - sx, z - sz) || 1;
+      const fx = x - (x - sx) / L * back, fz = z - (z - sz) / L * back;
+      return { from: [fx, Math.max(y, world.terrain.heightAt(fx, fz) + 1.5) + up, fz], at: [x, y + lookUp, z] };
+    }
   }
 
   class Hover extends Lesson {
@@ -153,7 +174,8 @@
           b.setState('done'); this.i++;
           if (this.i < n) this.beacons[this.i].setState('active');
         }
-        return { text: tr('wpBeacon', { i: this.i + 1, n, d: dh.toFixed(0) }), progress: this.i / (n + 1) };
+        // (the last one just reached: still 'n of n', not 'n + 1 of n', until the home leg's text)
+        return { text: tr('wpBeacon', { i: Math.min(this.i + 1, n), n, d: dh.toFixed(0) }), progress: this.i / (n + 1) };
       }
       const hd = Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z);
       if (this.held(dt, settledAt(d))) { this.done = true; return { text: tr('wpLanded'), progress: 1, done: true }; }
@@ -437,6 +459,7 @@
       this.reset();
     }
     reset() { super.reset(); this.swept = 0; this.lastA = null; this.bad = 0; this.rs = []; }
+    shotView(world) { const [x, z] = this.subject; return this.shotAt(world, x, this.base + 9, z, 26, 2); }
     markers() { return [[this.subject[0], this.subject[1], this.done ? 2 : 0]]; }
     update(dt, d) {
       if (this.done) return { text: this.resultText, progress: 1 };
@@ -656,6 +679,7 @@
       this.reset();
     }
     reset() { super.reset(); this.landT = 0; this.left = false; this.wasGround = true; this.lastVy = 0; this.touchV = 0; this.note = ''; }
+    shotView(world) { const [x, z] = this.target; return this.shotAt(world, x, world.terrain.heightAt(x, z), z, 7, 3.5); }
     update(dt, d) {
       if (this.done) return { text: this.resultText, progress: 1 };
       const dh = Math.hypot(d.pos.x - this.target[0], d.pos.z - this.target[1]);
@@ -755,6 +779,7 @@
       super.reset(); this.started = false; this.time = 0; this.landT = 0;
       if (this.boat) { this.boat.setPhase(BoatLanding.PHASE0); this.boat.setMoving(false); }
     }
+    shotView(world) { const p = this.boat.group.position; return this.shotAt(world, p.x, p.y + 1, p.z, 16, 5); }
     snapshot() { return { k: [this.done, this.started, this.time, this.landT, this.boat.th, this.resultText] }; }
     restore(s) { [this.done, this.started, this.time, this.landT] = s.k; this.boat.setPhase(s.k[4]); this.boat.setMoving(this.started); this.resultText = s.k[5]; }
     update(dt, d) {
@@ -850,6 +875,12 @@
         pts.push(new V3(c.x, Math.max(g, t.water + 1) + c.h, c.z));
       }
       return pts;
+    }
+    shotView() {
+      if (!this.rings || this.rings.length < 3) return null;
+      const a = this.rings[0].c, b = this.rings[1].c, c = this.rings[2].c;
+      const dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz) || 1;
+      return { from: [a.x - dx / L * 7, a.y + 1.2, a.z - dz / L * 7], at: [(b.x + c.x) / 2, (b.y + c.y) / 2, (b.z + c.z) / 2] };
     }
     /** The ring centres (for course checks). */
     coursePoints(world) { return this._course(world, false); }
@@ -1315,9 +1346,10 @@
       case 'acro_flip': return new AcroFlip(id);
       case 'acro_tricks': return new AcroTricks(id);
       case 'hunt': return new Hunt(id);
-      default: return new Free('free');
+      // missions (missions.js) are lessons built from objectives
+      default: return (window.QMissions && window.QMissions.create(id)) || new Free('free');
     }
   }
 
-  window.QLessons = { createLesson, Lesson, Hunt, Rings, Boat, TrickDetector, Cine, COURSES, LOS_BACK, PAD_R, pilotXZ };
+  window.QLessons = { createLesson, Lesson, Beacon, Hunt, Rings, Boat, TrickDetector, Cine, COURSES, LOS_BACK, PAD_R, pilotXZ, glowMat, settledAt, bearing, angleDiff };
 })();

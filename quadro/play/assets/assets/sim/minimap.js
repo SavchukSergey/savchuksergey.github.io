@@ -5,7 +5,7 @@
   // Returns a JPEG data URL. Pixel (u, v) covers world x = -half + u*mpp, z = -half + v*mpp (north = -z = up).
   function renderMinimap(world, px) { return window.QTerrain.drain(renderMinimapSteps(world, px)); }
 
-  /** The minimap as a PNG data URL, drawn in slices of rows (a generator returning it).
+  /** The minimap as a JPEG data URL, drawn in slices of rows (a generator returning it).
    *  Water level and ground colour change slowly across the map: they are worked out on a grid at
    *  half the resolution and interpolated (the terrain's colour and river functions were 90 % of
    *  the time), while heights, shading and contour lines stay per pixel. */

@@ -698,8 +698,9 @@
       return out;
     }
 
-    /** A grid's geometry in slices of rows (a generator returning it). */
-    *_buildGrid(size, segs, heightFn, skip, offsetY) {
+    /** A grid's geometry in slices of rows (a generator returning it). [noIndex]: vertices only
+     *  (the detailed grid is drawn as tiles with indices of their own). */
+    *_buildGrid(size, segs, heightFn, skip, offsetY, noIndex = false) {
       const n = segs + 1, step = size / segs, half = size / 2;
       const pos = new Float32Array(n * n * 3), nor = new Float32Array(n * n * 3), col = new Float32Array(n * n * 3);
       const hs = new Float32Array(n * n);
@@ -722,18 +723,20 @@
           col[k * 3] = out[0]; col[k * 3 + 1] = out[1]; col[k * 3 + 2] = out[2];
         }
       }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      if (noIndex) return g;
       const idx = [];
       for (let j = 0; j < segs; j++) {
+        if (j % 64 === 63) yield;
         for (let i = 0; i < segs; i++) {
           if (skip && skip(-half + i * step, -half + j * step, step)) continue;
           const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
           idx.push(a, c, b, b, c, d);
         }
       }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
       g.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
       g.computeBoundingSphere();
       return g;
@@ -744,7 +747,7 @@
     /** buildMeshes in slices (a generator returning [tiles, far mesh]). */
     *buildMeshesSteps(material) {
       const n = this.n, H = this.H;
-      const inner = yield* this._buildGrid(this.size, this.segs, (i, j) => H[j * n + i], null, 0);
+      const inner = yield* this._buildGrid(this.size, this.segs, (i, j) => H[j * n + i], null, 0, true);
       const tiles = this._tiles(inner, material);
       const farSize = FAR_SIZE, farSegs = FAR_SEGS;
       const lim = this.half - 1;
@@ -759,7 +762,7 @@
     // with its own index range and bounding sphere, so three.js skips the tiles outside the view:
     // drawn as one mesh, the whole grid (180k-350k triangles) went to the GPU every frame.
     _tiles(grid, material) {
-      const TILES = 8, segs = this.segs, n = segs + 1, all = grid.index.array;
+      const TILES = 8, segs = this.segs, n = segs + 1;
       const pos = grid.attributes.position.array;
       const group = new THREE.Group();
       for (let tj = 0; tj < TILES; tj++) {
