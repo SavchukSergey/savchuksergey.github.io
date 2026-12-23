@@ -316,6 +316,59 @@
     }
   }
 
+  /** The air, for everything three.js fogs: haze thicker low in the valleys and thinner up
+   *  on the peaks (its density falls with height, summed along the line of sight), and lit
+   *  by the sun when looking towards it, as the sky's own glow there (so the far hills fade
+   *  into it). The values: shared objects (UniformsUtils.clone keeps a plain object's
+   *  reference), set per map by World._setupAtmosphere. */
+  const AIR = {
+    qAirSun: { value: { x: 0, y: 1, z: 0, w: 0 } },   // towards the sun; w: the height where the haze is as set (m)
+    qAirGlow: { value: { x: 0, y: 0, z: 0, w: 0.004 } }, // the sun's glow in it (as the sky's); w: its fall with height (1/m)
+    qAirSky: { value: { x: 0.7, y: 0.8, z: 0.9, w: 0 } }, // the sky at the horizon; w: clear air's own haze (1/m), any weather
+  };
+  (function patchFog() {
+    const C = THREE.ShaderChunk;
+    C.fog_pars_vertex = '#ifdef USE_FOG\nvarying float vFogDepth;\nvarying vec3 vFogWorld;\n#endif\n';
+    // (the world position from the view one: no model matrix needed, instanced meshes included)
+    C.fog_vertex = '#ifdef USE_FOG\nvFogDepth = - mvPosition.z;\nvec3 qV = mvPosition.xyz - viewMatrix[3].xyz;\nvFogWorld = vec3(dot(viewMatrix[0].xyz, qV), dot(viewMatrix[1].xyz, qV), dot(viewMatrix[2].xyz, qV));\n#endif\n';
+    C.fog_pars_fragment = `#ifdef USE_FOG
+      uniform vec3 fogColor;
+      varying float vFogDepth;
+      varying vec3 vFogWorld;
+      uniform vec4 qAirSun, qAirGlow, qAirSky;
+      #ifdef FOG_EXP2
+        uniform float fogDensity;
+      #else
+        uniform float fogNear, fogFar;
+      #endif
+    #endif
+    `;
+    C.fog_fragment = `#ifdef USE_FOG
+      vec3 qRay = vFogWorld - cameraPosition;
+      float qLen = length(qRay);
+      #ifdef FOG_EXP2
+        // mean density along the ray, relative to that at qAirSun.w: exp(-k (h - base)), capped
+        float qk = qAirGlow.w, qh0 = cameraPosition.y - qAirSun.w, qh1 = vFogWorld.y - qAirSun.w;
+        float qr0 = min(exp(-qk * qh0), 3.0), qr1 = min(exp(-qk * qh1), 3.0);
+        float qMean = abs(qh1 - qh0) > 1.0 ? (qr0 - qr1) / (qk * (qh1 - qh0)) : 0.5 * (qr0 + qr1);
+        qMean = clamp(qMean, 0.15, 3.0);
+        float fogFactor = 1.0 - exp(- fogDensity * fogDensity * qLen * qLen * qMean);
+      #else
+        float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+        float qMean = 1.0;
+      #endif
+      // clear air: far land turns towards the sky's colour (kilometres off), then the haze
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, qAirSky.rgb, (1.0 - exp(- qAirSky.w * qLen * qMean)) * 0.85);
+      float qSun = max(dot(qRay / max(qLen, 1e-3), qAirSun.xyz), 0.0);
+      vec3 qAir = fogColor + vec3(qAirGlow.xyz) * pow(qSun, 10.0) * 0.25;
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, qAir, fogFactor);
+    #endif
+    `;
+    // every material three.js fogs gets the two (the built-in ones and ShaderMaterials merging UniformsLib.fog)
+    Object.assign(THREE.UniformsLib.fog, AIR);
+    for (const k in THREE.ShaderLib) { const u = THREE.ShaderLib[k].uniforms; if (u && u.fogColor) Object.assign(u, AIR); }
+  })();
+
   // ---------------------------------------------------------------- geometry helpers
   function part(geo, colorHex, matrix) {
     let g = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -568,6 +621,16 @@
       this.sunDir = a.sunDir; this.lightDir = a.lightDir;
       scene.fog = new THREE.FogExp2(a.fog, a.density);
       scene.background = a.fog.clone();
+      // the haze is as set around the height where one flies (the home pad, plus some): below
+      // it, in the valleys, thicker; on the peaks, thinner
+      const air = AIR.qAirSun.value, glow = AIR.qAirGlow.value, sd = this.sunDir;
+      air.x = sd.x; air.y = sd.y; air.z = sd.z; air.w = this.terrain.heightAt(0, 0) + 40;
+      // (the sun's glow as the sky draws it, which fades it out once the sun has set)
+      const up = Math.min(1, Math.max(0, (sd.y + 0.04 + 0.05) / 0.07));
+      glow.x = a.sunColor.r * up; glow.y = a.sunColor.g * up; glow.z = a.sunColor.b * up;
+      glow.w = def.airFall ?? 1 / 260;
+      const sky = AIR.qAirSky.value;
+      sky.x = a.horizon.r; sky.y = a.horizon.g; sky.z = a.horizon.b; sky.w = def.clearAir ?? 1 / 4500;
 
       const skyMat = new THREE.ShaderMaterial({
         side: THREE.BackSide, depthWrite: false, fog: false,

@@ -107702,7 +107702,7 @@ r=s.d
 if(r!=null)r.src="about:blank"
 s.aN()},
 aB2(a){var s=$.us
-a.src=s.qU("assets/sim/index.html")+"?v=ce468af0&lang="+$.c().a
+a.src=s.qU("assets/sim/index.html")+"?v=20f7180c&lang="+$.c().a
 a.style.border="none"
 a.style.width="100%"
 a.style.height="100%"
