@@ -372,6 +372,9 @@
     arm(input) {
       const tr = window.QI18n.t; // the player's language (i18n.js)
       if (this.crashed) return tr('armReset');
+      // no link: the switch on the remote doesn't reach the drone (as for the mode switch); a
+      // disarm here dropped a drone flying itself home
+      if (this.failsafe) return tr('armNoLink');
       if (this.armed) { this.armed = false; return null; }
       const up = this._up.set(0, 1, 0).applyQuaternion(this.q);
       if (up.y < Math.cos(25 * DEG)) return tr('armTilted');
@@ -382,6 +385,8 @@
       if (this.p.djiFirmware && !this.onGround && (this.agl ?? 0) > 1) return tr('armInAir');
       this.armed = true; this.airmode = false;
       this.iTerm.set(0, 0, 0); this.yawOut = 0; this.velI.set(0, 0, 0); this.altI = 0; if (this.ff) { this.ff.set(0, 0, 0); this.gustT.set(0, 0, 0); }
+      // (the setpoint filter too: frozen at the disarm, its feed-forward kicked the re-armed drone)
+      this.spLP.set(0, 0, 0);
       return null;
     }
 
@@ -390,7 +395,7 @@
     /** Switches a failure on (drill lessons): 'gps', 'link', 'motor' (index) or 'drain' (%/s). */
     failure(kind, v) {
       this.fail[kind] = v;
-      if (kind === 'gps' && v && this.rth) this.cancelRth();
+      if (kind === 'gps' && v && this.rth) this.cancelRth(true);
       if (this.onEvent) this.onEvent('fail_' + kind);
     }
     /** A camera drone flown in Angle is in ATTI: no GPS positioning (it drifts with the wind). */
@@ -409,8 +414,9 @@
       if (this.onEvent) this.onEvent('rth');
       return null;
     }
-    cancelRth() {
-      if (!this.rth || this.failsafe) return; // no link: the drone can't hear the cancel
+    /** Ends RTH. [firmware]: the drone's own decision (no GPS fix), which needs no link. */
+    cancelRth(firmware = false) {
+      if (!this.rth || (this.failsafe && !firmware)) return; // no link: the drone can't hear the pilot's cancel
       this.rth = null;
       this.gpsCmdV.set(this.vel.x, 0, this.vel.z); // the sticks take over from the current motion
       if (this.onEvent) this.onEvent('rthcancel');
@@ -532,7 +538,7 @@
         const sx = stickExpo(sp), sy = stickExpo(sr);
         let dvx = (fx * sx + rx * sy) * vmax, dvz = (fz * sx + rz * sy) * vmax;
         // Return-to-Home: the autopilot sets the target velocity instead of the sticks
-        if (this.rth && this.fail.gps) this.cancelRth(); // no position: RTH can't navigate
+        if (this.rth && this.fail.gps) this.cancelRth(true); // no position: RTH can't navigate (a failsafe then lands)
         const rth = this.rth ? this._rthTarget(p) : null;
         const yawIn = mode === 'failsafe' ? 0 : inp.yaw;
         if (rth) { dvx = rth.vx; dvz = rth.vz; }

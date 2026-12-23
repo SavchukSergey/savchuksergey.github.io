@@ -163,7 +163,7 @@
       }
       const over = dh < Search.MARK_R && up > Search.MARK_H[0] && up < Search.MARK_H[1] && !d.onGround;
       s.hold = over ? s.hold + dt : 0;
-      if (s.hold >= Search.MARK_T) { s.sent = true; return { text: tr('rescueSent'), progress: 1, done: true }; }
+      if (s.hold >= Search.MARK_T) { s.sent = true; this.sync(); return { text: tr('rescueSent'), progress: 1, done: true }; }
       if (over) return { text: tr('rescueHold', { t: (Search.MARK_T - s.hold).toFixed(1) }), progress: 0.6 + 0.4 * s.hold / Search.MARK_T };
       return { text: tr('rescueFound', { min: Search.MARK_H[0], max: Search.MARK_H[1], d: m0(dh) }), progress: 0.6 };
     }
@@ -235,7 +235,9 @@
       // load (only armed and waiting, as GPS mode does with the throttle centred, is not that)
       const m = d.motor ? (d.motor[0] + d.motor[1] + d.motor[2] + d.motor[3]) / 4 : 0;
       s.stuck = d.armed && d.onGround && dh > 20 && m > 0.8 ? s.stuck + dt : 0;
-      if (s.stuck > Deliver.STUCK_T) return { text: tr('deliverTooHeavy', { kg: this.o.kg }), progress: 0 };
+      // told at once; still stuck a while later, it can't be done with this drone: the attempt fails
+      // (as every other dead end does) instead of running the clock on forever
+      if (s.stuck > Deliver.STUCK_T) return { text: tr('deliverTooHeavy', { kg: this.o.kg }), progress: 0, failed: s.stuck > 2 * Deliver.STUCK_T };
       const over = dh < Deliver.PAD_R && up < Deliver.DROP_H && d.vel.length() < 1.2;
       s.hold = over ? s.hold + dt : 0;
       if (s.hold >= Deliver.HOLD_T) {

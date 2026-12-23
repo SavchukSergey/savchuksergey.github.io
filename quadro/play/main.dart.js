@@ -28964,7 +28964,8 @@ af8:function af8(){},
 af5:function af5(a){this.a=a},
 af6:function af6(){},
 af9:function af9(){},
-aSp(){return new A.agj($.M6(),new A.aNV(),new A.aNW(),A.ao(t.pX),A.p(t.N,t.i))},
+aSp(){var s=t.N
+return new A.agj($.M6(),new A.aNV(),new A.aNW(),A.ao(s),A.ao(t.pX),A.p(s,t.i))},
 aNV:function aNV(){},
 aNW:function aNW(){},
 b0j(a){var s,r=[$.c().gSp(),$.c().gSq(),$.c().gSn(),$.c().gSo()],q=r[0],p=r[1],o=r[2],n=r[3]
@@ -28995,7 +28996,7 @@ this.c=c},
 an8:function an8(a,b,c){this.a=a
 this.b=b
 this.c=c},
-agj:function agj(a,b,c,d,e){var _=this
+agj:function agj(a,b,c,d,e,f){var _=this
 _.a=a
 _.b=b
 _.c=c
@@ -29003,7 +29004,8 @@ _.d=null
 _.f=_.e=!1
 _.r=d
 _.w=e
-_.x=null},
+_.x=f
+_.y=null},
 agk:function agk(a){this.a=a},
 aSy(a,b,c,d){return A.b0d(a,b,c,d)},
 bg6(a,b){return new A.bV(a,A.o(a).i("bV<1,2>")).cv(0,new A.aNz(b))},
@@ -100354,7 +100356,7 @@ s.n(0,a,A.aV3(r,0,7*q.c))}}},
 $S:585}
 A.an8.prototype={}
 A.agj.prototype={
-aEJ(){var s,r,q,p,o,n=this.x
+aEJ(){var s,r,q,p,o,n=this.y
 if(n==null)return null
 s=A.aQr(n.b)
 $.aQq=s
@@ -100362,26 +100364,27 @@ r=A.p(t.pX,t.N)
 for(q=this.b.$0().b.geS(),q=q.ga1(q),p=n.d;q.t();){o=q.gN()
 r.n(0,o.a,A.a8R(o.b,s,p))}return r},
 aeq(a){var s,r,q,p,o=this,n=o.c.$0()?o.a.Et():null
-o.x=n
+o.y=n
 if(n==null){o.d=null
 o.e=!1
-o.r=A.ao(t.pX)
+o.w=A.ao(t.pX)
 return null}s=o.b.$0()
 r=s.aJq(n)
 q=n.a
-if(q!==o.d){o.d=q
+if(q!==o.d){if(!o.r.H(0,q))o.f=!0
+o.d=q
 o.e=!1
-o.r=A.ao(t.pX)
-o.w=A.h7(n.c,t.N,t.i)}p=o.f?B.afA:r.fn(o.r)
+o.w=A.ao(t.pX)
+o.x=A.h7(n.c,t.N,t.i)}p=o.f?B.afA:r.fn(o.w)
 o.f=!1
-o.r=r
+o.w=r
 q=o.e
 if(!q){q=n.c
 q=o.e=new A.bV(q,A.o(q).i("bV<1,2>")).cv(0,new A.agk(o))}q=q?s.a_L(n,a):null
 return new A.an8(q,p,n.b)}}
 A.agk.prototype={
 $1(a){var s=a.a,r=A.d_("^a\\d+$",!0,!1)
-if(r.b.test(s)||B.e.bK(s,"AXIS_")){s=this.a.w.h(0,s)
+if(r.b.test(s)||B.e.bK(s,"AXIS_")){s=this.a.x.h(0,s)
 if(s==null)s=0
 s=Math.abs(a.b-s)>0.3}else s=!1
 return s},
@@ -104275,23 +104278,25 @@ yg(a){return this.FB(!0,a)},
 a_c(a){return this.FB(a,!0)},
 n7(){return this.FB(!0,!0)},
 B2(a,b){return this.aDu(a,b)},
-aDu(a,a0){var s=0,r=A.N(t.y),q,p=2,o=[],n=this,m,l,k,j,i,h,g,f,e,d,c,b
-var $async$B2=A.O(function(a2,a3){if(a2===1){o.push(a3)
-s=p}for(;;)switch(s){case 0:c=n.x
-try{m=a0?n.r.$1(c):null
+aDu(a0,a1){var s=0,r=A.N(t.y),q,p=2,o=[],n=this,m,l,k,j,i,h,g,f,e,d,c,b,a
+var $async$B2=A.O(function(a3,a4){if(a3===1){o.push(a4)
+s=p}for(;;)switch(s){case 0:b=n.x
+try{m=a1?n.r.$1(b):null
 l=m==null?null:B.aY.mn(m,null)
 if(t.f.b(l)){f=A.WH(null)
 f.EG(l)
 k=f
-if(k.f>n.f){n.amK(k)
-n.S()}else n.aw0(k)}}catch(a1){j=A.ad(a1)
+e=k.f
+d=n.f
+if(e>d){n.amK(k)
+n.S()}else if(k.f===d)n.aw0(k)}}catch(a2){j=A.ad(a2)
 A.i8().$1("Could not merge the stored stats: "+A.n(j))}p=4
-if(!J.e(c,n.x)){q=!1
+if(!J.e(b,n.x)){q=!1
 s=1
-break}d=t.N
+break}e=t.N
 s=7
-return A.G(a.rN("String",c,B.aY.nV(A.ag(["v",1,"levels",n.a.tQ(0,new A.auQ(),d,t.a),"airTimeByMode",n.b,"airTimeByDrone",n.c,"distanceByDrone",n.d,"firstFlight",n.e,"reset",n.f],d,t.X),null)),$async$B2)
-case 7:i=a3
+return A.G(a0.rN("String",b,B.aY.nV(A.ag(["v",1,"levels",n.a.tQ(0,new A.auQ(),e,t.a),"airTimeByMode",n.b,"airTimeByDrone",n.c,"distanceByDrone",n.d,"firstFlight",n.e,"reset",n.f],e,t.X),null)),$async$B2)
+case 7:i=a4
 if(!i)A.zB("stats","not stored",null)
 q=i
 s=1
@@ -104300,9 +104305,9 @@ p=2
 s=6
 break
 case 4:p=3
-b=o.pop()
-h=A.ad(b)
-g=A.aM(b)
+a=o.pop()
+h=A.ad(a)
+g=A.aM(a)
 A.zB("stats",h,g)
 q=!1
 s=1
@@ -107320,7 +107325,7 @@ s.d.bs(new A.au4(s))
 s.S()},
 aO9(){this.p3=this.p3===1?2:1
 this.S()},
-azM(a){var s,r,q,p=this,o=B.a9_.h(0,a),n=p.r.x
+azM(a){var s,r,q,p=this,o=B.a9_.h(0,a),n=p.r.y
 if(o==null||n==null||!p.a4||p.z!=null||!p.d.fy)return
 s=o.a
 r=o.b
@@ -107337,7 +107342,7 @@ m=o.b
 r.n(0,n,n===B.a0?m:p*m+s*m*m*m)}return r},
 azq(a){var s,r,q,p,o,n=this,m=n.r
 if(!n.fr||n.k1||n.k2)return
-for(s=n.ai.aer(m.x,m.b.$0(),a,!0),r=s.length,q=0;q<s.length;s.length===r||(0,A.x)(s),++q){p=s[q]
+for(s=n.ai.aer(m.y,m.b.$0(),a,!0),r=s.length,q=0;q<s.length;s.length===r||(0,A.x)(s),++q){p=s[q]
 A:{if(B.f7===p){o=B.L_
 break A}if(B.f8===p){o=B.KZ
 break A}if(B.h7===p||B.lT===p){o=B.L0
@@ -107503,7 +107508,7 @@ r=s.d
 if(r!=null)r.src="about:blank"
 s.aN()},
 aAF(a){var s=$.ur
-a.src=s.qS("assets/sim/index.html")+"?v=3b7b2d7a&lang="+$.c().a
+a.src=s.qS("assets/sim/index.html")+"?v=277c4418&lang="+$.c().a
 a.style.border="none"
 a.style.width="100%"
 a.style.height="100%"
