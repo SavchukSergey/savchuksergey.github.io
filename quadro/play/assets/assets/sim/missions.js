@@ -529,7 +529,7 @@
     // a hiker lost somewhere in a 140 m circle of dense forest 600 m south-west; smoke after 2.5 min
     mission_rescue: () => ({ steps: [new Search({ area: [-420, -450], r: 140, at: [-352, -536], smokeAfter: 150 }), new LandHome()] }),
     // a 500 g first-aid kit for a mountain hut 950 m west, 70 m up, past a ridge 170 m above home
-    mission_delivery: () => ({ steps: [new Deliver({ at: [-904, -294], kg: 0.5, clear: 18, shot: [24, 8] }), new LandHome()] }),
+    mission_delivery: () => ({ steps: [new Deliver({ at: [-904, -294], kg: 0.5, clear: 30, shot: [24, 8] }), new LandHome()] }),
     // the wind farm: on each turbine three points (door or tower flange, the nacelle's back, a
     // blade tip), each photographed from 5-15 m
     mission_inspection: () => {

@@ -97,6 +97,7 @@
     },
     city: {
       name: 'City Blocks',
+      erosion: 0,
       detail: 0.35, // (paved: little of the soil's close-up detail)
       seed: 2025,
       water: -1000,
@@ -124,6 +125,7 @@
     },
     warehouse: {
       name: 'Warehouse',
+      erosion: 0,
       detail: 0.35, // (paved: little of the soil's close-up detail)
       seed: 3131,
       water: -1000,
@@ -148,6 +150,7 @@
     },
     bando: {
       name: 'Bando',
+      erosion: 0,
       detail: 0.35, // (paved: little of the soil's close-up detail)
       seed: 6161,
       water: -1000,
@@ -545,6 +548,53 @@
   // Minimum height of flattened sites (pads, buildings) above the water surface (m).
   const FLATTEN_DRY_MARGIN = 1.0;
   const FAR_SIZE = 14000, FAR_SEGS = 175;
+  const Erosion = { LIMIT: 10 };
+
+  /** `count` drops of rain over the grid H (n x n vertices, `step` m apart): see Terrain._erodeSteps.
+   *  (A plain function: the loop runs many times faster than inside the generator.) */
+  function rainDrops(H, E, mask, n, step, rand, count) {
+    const INERTIA = 0.05, CAPACITY = 3, MIN_SLOPE = 0.01, DEPOSIT = 0.3, ERODE = 0.2, EVAPORATE = 0.03, GRAVITY = 4, STEPS = 32;
+    const LIMIT = Erosion.LIMIT; // no vertex cut or filled more than this (m): gullies, not pits
+    const inv = 1 / step; // (the drop's physics in cells: heights / step)
+    for (let drop = 0; drop < count; drop++) {
+      let px = 1 + rand() * (n - 3), pz = 1 + rand() * (n - 3), dx = 0, dz = 0, speed = 1, water = 1, sed = 0;
+      for (let t = 0; t < STEPS; t++) {
+        const i = px | 0, j = pz | 0, u = px - i, v = pz - j, k = j * n + i;
+        const a = H[k] * inv, b = H[k + 1] * inv, c = H[k + n] * inv, d = H[k + n + 1] * inv;
+        const gx = (b - a) * (1 - v) + (d - c) * v, gz = (c - a) * (1 - u) + (d - b) * u;
+        const h0 = a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v;
+        dx = dx * INERTIA - gx * (1 - INERTIA); dz = dz * INERTIA - gz * (1 - INERTIA);
+        const len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 1e-9) break;
+        dx /= len; dz /= len;
+        const nx = px + dx, nz = pz + dz;
+        if (nx < 1 || nz < 1 || nx >= n - 2 || nz >= n - 2) break;
+        const i2 = nx | 0, j2 = nz | 0, u2 = nx - i2, v2 = nz - j2, k2 = j2 * n + i2;
+        const h1 = (H[k2] * (1 - u2) * (1 - v2) + H[k2 + 1] * u2 * (1 - v2) + H[k2 + n] * (1 - u2) * v2 + H[k2 + n + 1] * u2 * v2) * inv;
+        const dh = h1 - h0;
+        const cap = Math.max(-dh, MIN_SLOPE) * speed * water * CAPACITY;
+        // uphill: fill the hollow behind (no more than it carries); slowing: drop some; else take
+        const amt = sed > cap || dh > 0 ? (dh > 0 ? Math.min(dh, sed) : (sed - cap) * DEPOSIT) : -Math.min((cap - sed) * ERODE, -dh);
+        // shared by the 4 corners of the cell it left, as far as the mask (and the limit) let it
+        let moved = 0;
+        for (let q = 0; q < 4; q++) {
+          const kk = q === 0 ? k : q === 1 ? k + 1 : q === 2 ? k + n : k + n + 1;
+          const m = mask[kk];
+          if (m === 0) continue;
+          const w = q === 0 ? (1 - u) * (1 - v) : q === 1 ? u * (1 - v) : q === 2 ? (1 - u) * v : u * v;
+          let dm = amt * w * m * step;
+          const e = E[kk] + dm;
+          if (e > LIMIT) dm = LIMIT - E[kk]; else if (e < -LIMIT) dm = -LIMIT - E[kk];
+          H[kk] += dm; E[kk] += dm; moved += dm * inv;
+        }
+        sed -= moved;
+        px = nx; pz = nz;
+        speed = Math.sqrt(Math.max(0, speed * speed + dh * GRAVITY));
+        water *= 1 - EVAPORATE;
+      }
+    }
+  }
+
   const clampN = (x, a, b) => (x < a ? a : x > b ? b : x);
 
   class Terrain {
@@ -608,8 +658,11 @@
 
     /** Surface colour of the land (the map's colouring, then gravel banks and greener floodplains
      *  along the rivers). */
-    colorAt(x, z, h, slope, out) {
+    colorAt(x, z, h, slope, out, e = 0) {
       this.def.color(this.N, x, z, h, slope, out);
+      // (rain's work: gullies darker and damper, the debris at their feet paler)
+      if (e < -0.05) { const k = Math.min(0.22, -e * 0.09); out[0] *= 1 - k; out[1] *= 1 - k * 0.8; out[2] *= 1 - k * 0.7; }
+      else if (e > 0.05) mix3(out, C.scree, Math.min(0.35, e * 0.12), out);
       for (let i = 0; i < this.rivers.length; i++) {
         const r = this.rivers[i];
         if (r.lowerBound(x, z) > r.colorReach) continue;
@@ -652,6 +705,42 @@
         if (j % 16 === 15) yield;
       }
       this.H = H; this.n = n;
+      yield* this._erodeSteps();
+    }
+
+    /** Rain wearing the land down: drops run downhill over the detailed grid, picking up soil
+     *  where they speed up and leaving it where they slow (Sebastian Lague's droplet erosion),
+     *  which cuts gullies into the slopes and lays fans at their feet. Seeded, so the same
+     *  ground every time (replays). Left alone: pads and building sites (flattened), rivers,
+     *  lakes and the grid's edge (where it meets the far mesh). this.E: how much each vertex
+     *  was cut (-) or filled (+), for the colours. The map's `erosion` sets how much rain. */
+    *_erodeSteps() {
+      const amount = this.def.erosion ?? 1;
+      const n = this.n, H = this.H, step = this.step, E = this.E = new Float32Array(n * n);
+      if (!(amount > 0)) return;
+      // where it may change the ground (0..1)
+      const mask = new Float32Array(n * n);
+      for (let j = 0; j < n; j++) {
+        const z = -this.half + j * step;
+        for (let i = 0; i < n; i++) {
+          const x = -this.half + i * step, k = j * n + i;
+          let m = Math.min(1, Math.min(i, j, n - 1 - i, n - 1 - j) / 24); // the edge
+          if (m > 0 && H[k] < this.water + 2) m *= smoothstep(this.water, this.water + 2, H[k]);
+          for (const f of this.flatten) if (m > 0) m *= smoothstep(f.r1, f.r1 + 25, Math.hypot(x - f.x, z - f.z));
+          for (const rv of this.rivers) if (m > 0 && rv.lowerBound(x, z) < rv.colorReach + 20) {
+            const q = rv.near(x, z);
+            if (q) m *= smoothstep(rv.w + rv.bank * 2, rv.w + rv.bank * 2 + 40, q.d);
+          }
+          mask[k] = m;
+        }
+        if (j % 32 === 31) yield;
+      }
+      const rand = window.QNoise.mulberry32((this.def.seed || 1) * 7919 + 13);
+      const drops = Math.round(n * n * 0.3 * amount);
+      for (let done = 0; done < drops; done += 8000) {
+        rainDrops(H, E, mask, n, step, rand, Math.min(8000, drops - done));
+        yield;
+      }
     }
 
     // Exact height of the rendered triangle surface.
@@ -711,7 +800,7 @@
 
     /** A grid's geometry in slices of rows (a generator returning it). [noIndex]: vertices only
      *  (the detailed grid is drawn as tiles with indices of their own). */
-    *_buildGrid(size, segs, heightFn, skip, offsetY, noIndex = false) {
+    *_buildGrid(size, segs, heightFn, skip, offsetY, noIndex = false, E = null) {
       const n = segs + 1, step = size / segs, half = size / 2;
       const pos = new Float32Array(n * n * 3), nor = new Float32Array(n * n * 3), col = new Float32Array(n * n * 3);
       const hs = new Float32Array(n * n);
@@ -730,7 +819,7 @@
           const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
           pos[k * 3] = x; pos[k * 3 + 1] = h + offsetY; pos[k * 3 + 2] = z;
           nor[k * 3] = nx; nor[k * 3 + 1] = ny; nor[k * 3 + 2] = nz;
-          this.colorAt(x, z, h, 1 - ny, out);
+          this.colorAt(x, z, h, 1 - ny, out, E ? E[k] : 0);
           col[k * 3] = out[0]; col[k * 3 + 1] = out[1]; col[k * 3 + 2] = out[2];
         }
       }
@@ -758,7 +847,7 @@
     /** buildMeshes in slices (a generator returning [tiles, far mesh]). */
     *buildMeshesSteps(material) {
       const n = this.n, H = this.H;
-      const inner = yield* this._buildGrid(this.size, this.segs, (i, j) => H[j * n + i], null, 0, true);
+      const inner = yield* this._buildGrid(this.size, this.segs, (i, j) => H[j * n + i], null, 0, true, this.E);
       const tiles = this._tiles(inner, material);
       const farSize = FAR_SIZE, farSegs = FAR_SEGS;
       const lim = this.half - 1;
