@@ -231,8 +231,10 @@
         if (!s.landed) return { text: tr('deliverFalling'), progress: 0.95 };
         return { text: tr('deliverDone'), progress: 1, done: true };
       }
-      // throttle up for a while and still on the ground: the drone is too small for the load
-      s.stuck = d.armed && d.onGround && dh > 20 ? s.stuck + dt : 0;
+      // the motors near full for a while and still on the ground: the drone is too small for the
+      // load (only armed and waiting, as GPS mode does with the throttle centred, is not that)
+      const m = d.motor ? (d.motor[0] + d.motor[1] + d.motor[2] + d.motor[3]) / 4 : 0;
+      s.stuck = d.armed && d.onGround && dh > 20 && m > 0.8 ? s.stuck + dt : 0;
       if (s.stuck > Deliver.STUCK_T) return { text: tr('deliverTooHeavy', { kg: this.o.kg }), progress: 0 };
       const over = dh < Deliver.PAD_R && up < Deliver.DROP_H && d.vel.length() < 1.2;
       s.hold = over ? s.hold + dt : 0;
@@ -253,7 +255,7 @@
   Deliver.DROP_H = 3;     // ...lower than this above it (m)...
   Deliver.HOLD_T = 1;     // ...steady for this long (s)
   Deliver.HANG = 0.15;    // the package under the drone's centre (m)
-  Deliver.STUCK_T = 4;    // armed and not lifting off for this long: too heavy (s)
+  Deliver.STUCK_T = 4;    // motors near full and not lifting off for this long: too heavy (s)
 
   /** Where the drone's camera looks (world unit vector, into `out`): a gimbal stays level, pitched
    *  down by the camera-tilt setting; an FPV camera is fixed to the frame, tilted up (main.js). */

@@ -15,7 +15,9 @@
       name: 'Trainer (camera drone)',
       mass: 0.95, arm: 0.125, I: [0.0105, 0.019, 0.0105],
       fmax: 5.4, tau: 0.055, kq: 0.018, propR: 0.12, pitchSpeed: 22,
-      cda: [0.028, 0.075, 0.028], rotorDrag: 0.04,  // ~0.45 1/s mass-normalised at hover
+      // a camera drone's drag (as the Mavic's): it holds its place in a storm; its 7 m/s is the GPS
+      // limit, not a drag ceiling (with 0.04 / 0.028 it topped out at ~10 m/s and blew away in 8 m/s)
+      cda: [0.011, 0.03, 0.011], rotorDrag: 0.012,
       cells: 3, capacity: 4.0, imax: 34.6, rint: 0.018, iidle: 0.4,
       rateP: [7, 7.5, 7], rateI: [14, 12, 14], maxAngle: 35,
       angleP: 3.6, crashSpeed: 4.5, camTilt: 0, gimbal: true, vision: true, fovDiag: 84,
@@ -512,7 +514,11 @@
             return clamp((u - TUNING.motorIdle) / (1 - TUNING.motorIdle), 0, 1);
           };
           const cr = p.gpsClimbRate || TUNING.gpsClimbRate, dr = p.gpsDescentRate || TUNING.gpsDescentRate;
-          thr = clamp(thr, thrFor(clamp((-dr - this.vel.y) * 3, -6, 8)), thrFor(clamp((cr - this.vel.y) * 3, -6, 8)));
+          // (each bound only near its rate: a cap well below the rate, computed without the
+          // payload's weight, held a drone with the delivery kit down)
+          const lo = this.vel.y < 1 - dr ? thrFor(clamp((-dr - this.vel.y) * 3, -6, 8)) : 0;
+          const hi = this.vel.y > cr - 1 ? thrFor(clamp((cr - this.vel.y) * 3, -6, 8)) : 1;
+          thr = clamp(thr, lo, hi);
         }
       } else {
         this.hdgT = null;
@@ -594,7 +600,9 @@
         if (!landed) {
           this.velI.x = clamp(this.velI.x + evx * dt * (p.velI || TUNING.gpsVelI), -4, 4);
           this.velI.z = clamp(this.velI.z + evz * dt * (p.velI || TUNING.gpsVelI), -4, 4);
-          this.altI = clamp(this.altI + evy * dt * 1.5, -5, 5);
+          // (up to 3 g: the integrator carries the weight the controller doesn't know of, a payload;
+          // it stops where the motors saturate, so a drone that can't lift it doesn't wind up)
+          this.altI = clamp(this.altI + evy * dt * 1.5, -5, 3 * G);
         } else { this.velI.multiplyScalar(0.98); this.altI = Math.min(this.altI, 0); }
         let ax = evx * (p.velP || TUNING.gpsVelP) + this.velI.x + ffx, az = evz * (p.velP || TUNING.gpsVelP) + this.velI.z + ffz;
         // manoeuvring stays at the gentle GPS tilt limit, but never below the tilt the wind needs
@@ -613,9 +621,15 @@
           if (!landed) { this.velI.x = viX; this.velI.z = viZ; }
           ax *= amax / am; az *= amax / am;
         }
-        const ayRaw = evy * 3.5 + this.altI, ay = clamp(ayRaw, -6, 8);
-        // altitude anti-windup: don't integrate while the demand is clamped
-        if (ay !== ayRaw && !landed) this.altI = altI0;
+        // the climb demand is limited, the weight trim (the integrator) is not: clamped together,
+        // a payload the drone can lift (0.5 kg on a whoop) left it no demand to climb with
+        const ayP = clamp(evy * 3.5, -6, 8), ay = ayP + this.altI;
+        // altitude anti-windup: don't integrate while the demand is clamped and it climbs anyway
+        // (only the acceleration is limited); not climbing, the trim must grow to carry the weight
+        // (up to where the motors saturate, below)
+        const stuck = evy > 0 && this.vel.y < 0.3 && !landed;
+        this.altStuck = stuck ? (this.altStuck || 0) + dt : 0; // (a normal take-off is off in ~0.2 s)
+        if (ayP !== evy * 3.5 && !landed && !(stuck && this.altStuck > 0.4)) this.altI = altI0;
         if (this.fail.gps || this._atti()) {
           // ATTI: the sticks set the tilt; no velocity or position feedback, so the drone drifts
           // with the wind and coasts on after the sticks are released (altitude hold still works)
