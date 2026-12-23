@@ -2,7 +2,7 @@
 // A mission is a definition (DEFS below) - a list of objectives - not a class of its own.
 (function () {
   'use strict';
-  const { Lesson, glowMat, settledAt } = window.QLessons;
+  const { Lesson, Boat, glowMat, settledAt } = window.QLessons;
   const V3 = THREE.Vector3;
   const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
   const tr = (key, params) => window.QI18n.t(key, params);
@@ -34,6 +34,9 @@
       super(id);
       this.steps = def.steps;
       this.props = def.props || []; // things in the world the steps need: {prepare?(world), build(world)}
+      // failures struck on the way: {kind, v, at} (kind and v as drone.failure; at: this far from
+      // home, in the air). Always the same place, so a replay strikes them where the flight did.
+      this.faults = def.faults || [];
       if (def.spawn) this.spawn = def.spawn;
     }
     prepare(world) {
@@ -49,6 +52,7 @@
     reset() {
       super.reset();
       this.i = 0; this.time = 0; this.resultText = '';
+      this.struck = this.faults.map(() => false);
       if (!this.world) return;
       for (const s of this.steps) { s.reset(); s.sync(); }
     }
@@ -56,6 +60,15 @@
     update(dt, d) {
       if (d.armed || this.time > 0) this.time += dt; // (animations: the hiker waves on this clock)
       for (const s of this.steps) s.always(dt, d, this);
+      this.faults.forEach((f, k) => {
+        if (this.struck[k]) {
+          // (a replay seeking back clears the drone's failures and restores this: struck again, quietly)
+          if (!d.fail[f.kind]) d.fail[f.kind] = f.v;
+        } else if (d.armed && !d.onGround && !this.done && Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z) >= f.at) {
+          this.struck[k] = true;
+          d.failure(f.kind, f.v);
+        }
+      });
       if (this.done) return { text: this.resultText, progress: 1 };
       const n = this.steps.length;
       const st = this.steps[this.i].update(dt, d, this);
@@ -69,9 +82,10 @@
     markers() { return this.done ? [] : this.current.markers(); }
     /** The card picture: the first step's own view, if it has one. */
     shotView(world) { const v = this.steps[0].shotView && this.steps[0].shotView(world, this); return v || super.shotView(world); }
-    snapshot() { return { i: this.i, time: this.time, done: this.done, text: this.resultText, last: this.lastProgress, s: this.steps.map((s) => JSON.parse(JSON.stringify(s.s))) }; }
+    snapshot() { return { i: this.i, time: this.time, done: this.done, text: this.resultText, last: this.lastProgress, struck: this.struck.slice(), s: this.steps.map((s) => JSON.parse(JSON.stringify(s.s))) }; }
     restore(x) {
       this.i = x.i; this.time = x.time; this.done = x.done; this.resultText = x.text; this.lastProgress = x.last;
+      this.struck = (x.struck || this.faults.map(() => false)).slice();
       this.steps.forEach((s, k) => { s.s = JSON.parse(JSON.stringify(x.s[k])); s.sync(); });
     }
   }
@@ -179,12 +193,14 @@
 
   /** Carry a package to a pad and lower it there; it is released once the drone hovers low and
    *  steady over the pad, and falls the last metre or two. o: {at: [x, z], kg}. The package's
-   *  weight is the drone's payload until then (drone.js: physics only). */
+   *  weight is the drone's payload until then (drone.js: physics only). o.go: the text's key, for
+   *  another load than the first-aid kit; clear: no trees this far round (m); shot: the card's
+   *  camera [back, up] (m). */
   class Deliver extends Objective {
     prepare(world) {
       const [x, z] = this.o.at;
       world.terrain.addFlatten(x, z, 6, 16);
-      world.terrain.reserve(x, z, 13);
+      world.terrain.reserve(x, z, this.o.clear || 13);
     }
     build(world) {
       const t = world.terrain, [x, z] = this.o.at;
@@ -246,12 +262,12 @@
       }
       if (over) return { text: tr('deliverHold'), progress: 0.85 };
       if (dh < 12) return { text: tr('deliverLower', { h: Deliver.DROP_H, d: dh.toFixed(1), up: Math.max(0, up).toFixed(1) }), progress: 0.8 };
-      return { text: tr('deliverGo', { kg: this.o.kg, d: m0(dh), h: m0(this.top.y - d.home.y) }), progress: 0.7 * (1 - clamp(dh / this.far(d), 0, 1)) };
+      return { text: tr(this.o.go || 'deliverGo', { kg: this.o.kg, d: m0(dh), h: m0(this.top.y - d.home.y) }), progress: 0.7 * (1 - clamp(dh / this.far(d), 0, 1)) };
     }
     /** Home to the pad (m): for the progress bar. */
     far(d) { return (this._far ||= Math.hypot(this.top.x - d.home.x, this.top.z - d.home.z)); }
     markers() { return [[this.top.x, this.top.z, 0]]; }
-    shotView(world, m) { return m.shotAt(world, this.top.x + 3, this.top.y + 1.5, this.top.z, 16, 4); }
+    shotView(world, m) { const [back, up] = this.o.shot || [16, 4]; return m.shotAt(world, this.top.x + 3, this.top.y + 1.5, this.top.z, back, up); }
   }
   Deliver.PAD_R = 2.5;    // release over this pad (m)...
   Deliver.DROP_H = 3;     // ...lower than this above it (m)...
@@ -336,6 +352,121 @@
   Photos.STILL_W = 0.5;  // ...turning slower than this (rad/s)...
   Photos.HOLD_T = 1.0;   // ...for this long (s)
 
+  /** Map a field from the air: fly over it in passes, the camera straight down, so that every
+   *  square of it is photographed. A square is taken once it is inside the picture: within
+   *  FOOT x the height of the point under the drone (a higher pass sees a wider strip, but too high
+   *  and the map is too coarse), the drone not too fast (a blurred photo). o: {at: [x, z] (the
+   *  field's middle), cols, rows, cell (m), alt: [min, max] (m above the ground), vmax (m/s)}. */
+  class Survey extends Objective {
+    prepare(world) {
+      const [x, z] = this.o.at, { cols, rows, cell } = this.o;
+      world.terrain.reserve(x, z, Math.hypot(cols, rows) * cell / 2 + 4); // a field: no trees on it
+    }
+    build(world) {
+      const t = world.terrain, [x0, z0] = this.o.at, { cols, rows, cell } = this.o;
+      this.world = world;
+      this.cells = [];
+      for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+        const x = x0 + (i - (cols - 1) / 2) * cell, z = z0 + (j - (rows - 1) / 2) * cell;
+        const mat = new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.32, depthWrite: false });
+        // draped over the ground (the field rolls): a flat square sank into the slopes
+        const geo = new THREE.PlaneGeometry(cell * 0.9, cell * 0.9, 6, 6);
+        geo.rotateX(-Math.PI / 2);
+        const pos = geo.attributes.position;
+        for (let k = 0; k < pos.count; k++) pos.setY(k, t.heightAt(x + pos.getX(k), z + pos.getZ(k)) + 0.4);
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, 0, z);
+        const y = t.heightAt(x, z);
+        world.scene.add(m);
+        this.cells.push({ x, z, y, mat });
+      }
+      // a faint wall round the field: seen from home
+      const w = cols * cell, h = rows * cell, wall = new THREE.Mesh(new THREE.BoxGeometry(w, 30, h), glowMat(0xffb020, 0.05));
+      wall.position.set(x0, t.heightAt(x0, z0) + 15, z0);
+      world.scene.add(wall);
+      this.wall = wall;
+    }
+    reset() { this.s = { got: this.o.cols ? new Array(this.o.cols * this.o.rows).fill(false) : [] }; }
+    sync() {
+      if (!this.cells) return;
+      this.cells.forEach((c, i) => { c.mat.color.setHex(this.s.got[i] ? 0x30e070 : 0xffb020); c.mat.opacity = this.s.got[i] ? 0.22 : 0.32; });
+      if (this.wall) this.wall.visible = this.count < this.cells.length;
+    }
+    get count() { return this.s.got.filter(Boolean).length; }
+    update(dt, d) {
+      const s = this.s, n = this.cells.length, [x0, z0] = this.o.at, { cols, rows, cell, alt, vmax } = this.o;
+      const pre = trn('surveyLeft', n - this.count, { k: this.count, n }) + '  ';
+      const dx = Math.max(0, Math.abs(d.pos.x - x0) - cols * cell / 2), dz = Math.max(0, Math.abs(d.pos.z - z0) - rows * cell / 2);
+      const off = Math.hypot(dx, dz);
+      if (off > 40) return { text: tr('surveyGo', { d: m0(off) }), progress: this.count / n };
+      // the height above the ground right under the drone (the field rolls)
+      const agl = d.pos.y - this.terrainY(d.pos.x, d.pos.z);
+      if (agl < alt[0]) return { text: pre + tr('surveyLow', { min: alt[0], max: alt[1] }), progress: this.count / n };
+      if (agl > alt[1]) return { text: pre + tr('surveyHigh', { min: alt[0], max: alt[1] }), progress: this.count / n };
+      const v = Math.hypot(d.vel.x, d.vel.z);
+      if (v > vmax || d.w.length() > Survey.STILL_W) return { text: pre + tr('surveyFast', { v: vmax }), progress: this.count / n };
+      const r = agl * Survey.FOOT;
+      let fresh = false;
+      this.cells.forEach((c, i) => {
+        if (!s.got[i] && Math.hypot(c.x - d.pos.x, c.z - d.pos.z) <= r) { s.got[i] = true; fresh = true; }
+      });
+      if (fresh) this.sync();
+      if (this.count === n) return { text: tr('surveyDone'), progress: 1, done: true };
+      return { text: pre + tr('surveyPass', { w: m0(2 * r) }), progress: this.count / n };
+    }
+    terrainY(x, z) { return this.world ? this.world.terrain.heightAt(x, z) : 0; }
+    markers() { return this.cells.map((c, i) => [c.x, c.z, this.s.got[i] ? 2 : 0]); }
+    shotView(world, m) { const [x, z] = this.o.at, y = world.terrain.heightAt(x, z); return m.shotAt(world, x, y, z, 120, 70); }
+  }
+  Survey.FOOT = 0.5;    // the picture's half width under the drone, per metre of height (a 90° lens)
+  Survey.STILL_W = 1.2; // turning faster than this (rad/s) blurs the photos too
+
+  /** Film a boat for a client: keep it in the picture, from the right distance, until there is
+   *  enough footage. The boat sets off with the first take-off and sails round its circle.
+   *  o: {circle: [cx, cz, R], speed (m/s), min, max (m), secs (s of footage)}. */
+  class Film extends Objective {
+    build(world, mission) {
+      const [cx, cz, R] = this.o.circle;
+      this.boat = new Boat(world, cx, cz, R, this.o.speed);
+      world.custom.push(this.boat);
+      this._v = new V3(); this._c = new V3(); this._b = new V3();
+    }
+    reset() { this.s = { th: Film.PHASE0, started: false, film: 0 }; }
+    sync() { if (this.boat) { this.boat.setPhase(this.s.th); this.boat.setMoving(this.s.started); } }
+    always(dt, d) {
+      if (!this.boat) return;
+      if (d.armed && !this.s.started) { this.s.started = true; this.boat.setMoving(true); }
+      this.boat.advance(dt); // (sails on after the job: the drone flies home past it)
+      this.s.th = this.boat.th;
+    }
+    update(dt, d) {
+      const s = this.s, b = this.boat, { min, max, secs } = this.o;
+      const tgt = this._b.set(b.x, b.top + 1, b.z), dist = d.pos.distanceTo(tgt);
+      const pre = tr('filmGot', { t: m0(s.film), n: secs }) + '  ';
+      if (s.film >= secs) return { text: tr('filmDone'), progress: 1, done: true };
+      const p = s.film / secs;
+      if (dist > max + 30) return { text: tr('filmGo', { d: m0(dist) }), progress: p };
+      if (dist > max) return { text: pre + tr('filmCloser', { d: m0(dist), min, max }), progress: p };
+      if (dist < min) return { text: pre + tr('filmTooClose', { d: dist.toFixed(1), min }), progress: p };
+      const to = this._v.copy(tgt).sub(d.pos).normalize(), cam = cameraDir(d, this._c);
+      const off = Math.acos(clamp(to.dot(cam), -1, 1)) * 180 / Math.PI;
+      if (off > Film.AIM) {
+        const vert = (Math.asin(clamp(to.y, -1, 1)) - Math.asin(clamp(cam.y, -1, 1))) * 180 / Math.PI;
+        const key = Math.abs(vert) > off * 0.7 ? (vert > 0 ? 'filmAimUp' : 'filmAimDown') : 'filmAim';
+        return { text: pre + tr(key, { deg: m0(off) }), progress: p };
+      }
+      if (d.w.length() > Film.SMOOTH_W) return { text: pre + tr('filmSmooth'), progress: p };
+      s.film += dt;
+      if (s.film >= secs) return { text: tr('filmDone'), progress: 1, done: true };
+      return { text: tr('filmRolling', { t: m0(s.film), n: secs }), progress: s.film / secs };
+    }
+    markers() { return [[this.boat.x, this.boat.z, 0]]; }
+    shotView(world, m) { const p = this.boat.group.position; return m.shotAt(world, p.x, p.y + 1, p.z, 22, 6); }
+  }
+  Film.PHASE0 = Math.PI;   // where the boat waits (rad on its circle): the side nearest home
+  Film.AIM = 15;           // the boat within this of the middle of the picture (deg)...
+  Film.SMOOTH_W = 1.0;     // ...the drone turning slower than this (rad/s): a smooth shot
+
   /** A wind turbine to inspect: tower, nacelle, a three-bladed rotor facing +x (standing still),
    *  solid (capsule colliders: a gentle touch bumps, a fast one crashes). */
   class Turbine {
@@ -417,10 +548,17 @@
         ],
       };
     },
+    // map a 160 x 100 m field 450 m north-east, for a farmer: 40 squares, from 30-60 m up
+    mission_survey: () => ({ steps: [new Survey({ at: [200, 400], cols: 8, rows: 5, cell: 20, alt: [30, 60], vmax: 10 }), new LandHome()] }),
+    // film the boat on the lake for 30 s: from 8-25 m, the boat in the middle of the picture
+    mission_film: () => ({ steps: [new Film({ circle: [80, -65, 42], speed: 3, min: 8, max: 25, secs: 30 }), new LandHome()] }),
+    // medicine to a farm 500 m south, in the wind; the GPS is lost 220 m out (ATTI: by hand, there
+    // and back)
+    mission_courier: () => ({ faults: [{ kind: 'gps', v: true, at: 220 }], steps: [new Deliver({ at: [-100, -500], kg: 0.3, go: 'courierGo', clear: 32, shot: [26, 9] }), new LandHome()] }),
   };
 
   // (own keys only: an id like 'constructor' from the app must not reach Object.prototype)
   function create(id) { return Object.prototype.hasOwnProperty.call(DEFS, id) ? new Mission(id, DEFS[id]()) : null; }
 
-  window.QMissions = { create, ids: Object.keys(DEFS), Mission, Objective, Search, Deliver, Photos, Turbine, LandHome, cameraDir };
+  window.QMissions = { create, ids: Object.keys(DEFS), Mission, Objective, Search, Deliver, Photos, Survey, Film, Turbine, LandHome, cameraDir };
 })();
