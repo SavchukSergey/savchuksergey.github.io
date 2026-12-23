@@ -305,6 +305,10 @@
       this.windBase.set(-Math.sin(wd), 0, Math.cos(wd)).multiplyScalar(this.windSpeed);
       this.turbulence = cfg.turbulence != null ? cfg.turbulence : 0.5;
       this.vref = p.cells * 4.2;
+      // practice (free flight only, set by the app): a pack that never runs down, and a link that
+      // reaches as far as the world goes (lost only at its edge, so failsafe still brings it back)
+      this.endlessBattery = cfg.endlessBattery === true;
+      this.endlessSignal = cfg.endlessSignal === true;
     }
 
     /** Switch flight mode, dropping all controller state of the previous mode (integrators, GPS
@@ -778,7 +782,7 @@
     /** Link range (m): the preset's, but the signal is lost before the edge of the world (DJI links
      *  reach 10 km; the map ends at 7 km), so failsafe brings the drone back instead. */
     get radioRange() {
-      const r = this.p.radioRange || TUNING.radioRange, ext = this.world.terrain.extent;
+      const r = this.endlessSignal ? 1e6 : this.p.radioRange || TUNING.radioRange, ext = this.world.terrain.extent;
       return ext ? Math.min(r, ext - TUNING.radioFade - 300) : r;
     }
 
@@ -833,7 +837,7 @@
       let pw = 0;
       for (let i = 0; i < 4; i++) { const r = this.motor[i] * vfb; pw += r * r * r; }
       this.current = p.iidle * (this.armed ? 1 : 0.2) + p.imax * pw / 4 / vfb;
-      this.mah += this.current * dt / 3.6 + this.fail.drain / 100 * p.capacity * 1000 * dt;
+      if (!this.endlessBattery) this.mah += this.current * dt / 3.6 + this.fail.drain / 100 * p.capacity * 1000 * dt;
       this.soc = Math.max(0, 1 - this.mah / (p.capacity * 1000));
       const cellOCV = lipoOCV(this.soc);
       this.voltage = Math.max(p.cells * 2.8, p.cells * cellOCV - this.current * p.rint);

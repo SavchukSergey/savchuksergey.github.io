@@ -163,6 +163,9 @@
       out.rates = r;
     }
     if (typeof c.sound === 'boolean') out.sound = c.sound;
+    // practice options (free flight): only a real true turns one on
+    if (c.endlessBattery === true) out.endlessBattery = true;
+    if (c.endlessSignal === true) out.endlessSignal = true;
     return out;
   }
 
@@ -403,6 +406,8 @@
     // an id this simulator doesn't know (a page older than the app): flown on the default, but said
     if (m.map !== undefined && mapId !== m.map) reportError(window.QI18n.t('unknownId', { id: String(m.map) }));
     state.cfg = sanitizeCfg(m.cfg);
+    // (practice options are for free flight: a lesson's battery and range are part of it)
+    if ((m.lesson || 'free') !== 'free') { delete state.cfg.endlessBattery; delete state.cfg.endlessSignal; }
     try {
       makeRenderer(state.quality);
     } catch (e) {
@@ -819,6 +824,7 @@ load ms  ${perf.load}` : '');
         ft: +(state.replay ? state.attemptT : d.flightTime).toFixed(1), hdg: Math.round(d.heading), pitch: Math.round(tmpE.x / DEG), roll: Math.round(-tmpE.z / DEG),
         crashed: d.crashed, reason: d.crashReason, kind: d.crashKind, view: state.view, fps: Math.round(state.fps), res: +(renderer.getPixelRatio()).toFixed(2), sh: renderer.shadowMap.enabled, fs: d.failsafe, vrs: +(d.vrs || 0).toFixed(2),
         wind: +d.wind.length().toFixed(1), wdir: windFrom(d.wind), ground: d.onGround, rth: d.rth ? d.rth.phase : undefined,
+        ub: d.endlessBattery || undefined, us: d.endlessSignal || undefined, // practice: no battery / range limit
         nogps: d.fail.gps || undefined, mout: d.fail.motor >= 0 || undefined, fland: d.forceLand || undefined,
         mot: d.motor.map(v => +v.toFixed(3)), // actual motor speeds 0..1, Betaflight order M1..M4
         rp: state.replay ? [+state.replay.t.toFixed(2), +state.replay.track.duration.toFixed(2), state.replay.playing ? 1 : 0, state.replay.speed] : undefined,
