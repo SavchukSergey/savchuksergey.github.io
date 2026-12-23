@@ -354,9 +354,23 @@
     state.lessonDone = false; state.lessonFailedSent = false;
     state.camSmooth.set(0, 0, 0);
     state.airborne = false; state.airT = 0; state.gndT = 0; state.attemptT = 0; state.attemptOn = false;
-    state.recorder.reset();
+    state.recorder.reset(); state.coachFrom = 0; state.coachCrashed = false;
     if (state.replay) seekReplay(0);
     send({ t: 'event', e: 'reset' });
+  }
+
+  /** The coach's debrief of the flight just ended (coach.js): end = 'crash' | 'land' | 'done'.
+   *  A landing or a crash reads the flight since the last debrief; a completed lesson, the whole
+   *  attempt. Sent even when there is nothing to say, so the app drops an older one. */
+  function coachReport(end) {
+    if (state.replay) return;
+    const d = state.drone, C = window.QCoach;
+    const items = C.analyze(state.recorder.toJSON(), {
+      from: end === 'done' ? 0 : state.coachFrom, end, mode: d.mode, lesson: state.lesson.id, crashKind: d.crashKind,
+      crashed: end === 'done' && !!state.coachCrashed, // a drone lost earlier in this attempt
+    });
+    state.coachFrom = state.attemptT;
+    send({ t: 'coach', end, items: items.map((f) => ({ id: f.id, at: +f.at.toFixed(2), text: C.text(f) })) });
   }
 
   /** Next drone on the H pad, keeping the lesson's progress, the attempt clock and the recording. */
@@ -593,7 +607,7 @@
       state.gndT += dt;
       if (state.airborne && (d.crashed || state.gndT > 0.5)) {
         state.airborne = false;
-        if (!d.crashed) send({ t: 'event', e: 'landed' });
+        if (!d.crashed) { send({ t: 'event', e: 'landed' }); if (state.attemptOn) coachReport('land'); }
       }
     }
   }
@@ -676,6 +690,7 @@ load ms  ${perf.load}` : '');
       state.lessonDone = true; state.attemptOn = false;
       // the recording goes first, so the host can keep it if this run is a new best
       state.recorder.finish(state.attemptT, d, state.input);
+      coachReport('done'); // (before the completion: the app shows the debrief in its dialog)
       send(Object.assign({ t: 'rec', lesson: state.lesson.id, preset: state.cfg.preset || 'fpv' }, state.recorder.toJSON()));
       send({ t: 'lesson', text: st.text, progress: 1, done: true, score: st.score, time: +state.attemptT.toFixed(2) });
     } else if (st.failed) {
@@ -724,6 +739,12 @@ load ms  ${perf.load}` : '');
         d.step(H, state.input); state.acc -= H; n++;
         // the attempt (and the lesson clock with it) starts when the motors are armed
         if (d.armed && !state.attemptOn && !state.lessonDone && !d.crashed) { state.attemptOn = true; state.lsteps = 0; }
+        if (d.crashed && state.attemptOn) {
+          // the moment of the crash ends the recording's flight: the coach reads what led to it
+          state.recorder.finish(state.attemptT, d, state.input);
+          coachReport('crash');
+          state.coachCrashed = true;
+        }
         if (d.crashed) state.attemptOn = false;
         if (state.attemptOn) state.attemptT += H;
         if (++state.lsteps >= LESSON_STEPS) { state.lsteps = 0; lessonTick(d, now); }
