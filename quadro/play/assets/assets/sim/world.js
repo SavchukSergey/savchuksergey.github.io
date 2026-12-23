@@ -115,7 +115,7 @@
    *  small fine grid that moves with the drone. Towards its rim it turns into the triangles, so
    *  it meets the coarse mesh (which skips the square inside the rim) without a step. */
   const FINE_GROUND_GLSL = `
-    uniform sampler2D qHS;   // per vertex of the terrain grid: height, smooth weight
+    uniform sampler2D qHS;   // per vertex of the terrain grid: height, smooth weight, natural ground (Terrain.M)
     uniform sampler2D qCol;  // and its colour
     uniform vec4 qGrid;      // grid: half size, step, vertices per side, cells per side
     uniform vec4 qFine;      // fine mesh: centre x, z, the coarse hole's half size, its own half size
@@ -145,6 +145,12 @@
       float s = mix(mix(s0, s1, u), mix(s2, s3, u), v) * (1.0 - rim);
       return mix(tri, h, s);
     }
+    float qNatural(vec2 p) {
+      vec2 f = clamp((p + qGrid.x) / qGrid.y, vec2(0.0), vec2(qGrid.w - 0.001));
+      vec2 c = floor(f); float u = f.x - c.x, v = f.y - c.y;
+      return mix(mix(texture2D(qHS, qTx(c.x, c.y)).b, texture2D(qHS, qTx(c.x + 1.0, c.y)).b, u),
+                 mix(texture2D(qHS, qTx(c.x, c.y + 1.0)).b, texture2D(qHS, qTx(c.x + 1.0, c.y + 1.0)).b, u), v);
+    }
     vec3 qColAt(vec2 p) {
       vec2 f = clamp((p + qGrid.x) / qGrid.y, vec2(0.0), vec2(qGrid.w - 0.001));
       vec2 c = floor(f); float u = f.x - c.x, v = f.y - c.y;
@@ -166,6 +172,100 @@
     }
   `;
 
+  /** Grass tufts on a grid of cells around the drone, placed in the vertex shader: each instance
+   *  is a cell by its offset from the centre, so a tuft stays on its spot of ground as the grid
+   *  moves (its jitter, turn and size come from the cell's world index). Only on natural grassy
+   *  ground (green, dry, Terrain.M), sparse in patches, smaller towards the edge; swaying in the
+   *  wind, and blown flat under the drone when it is low (prop wash). */
+  const GRASS_GLSL = `
+    attribute vec2 aCell;
+    attribute float aTip;    // 0 at a blade's root, 1 at its tip
+    uniform vec4 qGC;        // centre x, z, cell size, cells from the centre to the edge
+    uniform vec4 qWash;      // drone x, y, z, how hard its props blow (0..1)
+    uniform vec4 qBreeze;    // wind x, z, time, the water's level
+    vec3 qHash3(vec2 c) {
+      vec3 p = fract(vec3(c.xyx) * vec3(0.1031, 0.1030, 0.0973));
+      p += dot(p, p.yxz + 33.33);
+      return fract((p.xxy + p.yxx) * p.zyx);
+    }
+    void qGrassTuft(out vec3 pos, out vec3 col) {
+      vec2 wc = floor(qGC.xy / qGC.z) + aCell - qGC.w;
+      vec3 r = qHash3(wc);
+      vec2 p = (wc + 0.1 + 0.8 * r.xy) * qGC.z;
+      float h = qHeight(p, 0.0);
+      vec3 g = qColAt(p);
+      float green = g.g / (g.r + g.g + g.b + 1e-4);
+      float d = length(p - qGC.xy) / (qGC.w * qGC.z);
+      float patches = smoothstep(0.25, 0.55, qnoise(p * 0.11) * 0.7 + r.z * 0.3);
+      float size = smoothstep(0.42, 0.46, green) * smoothstep(0.3, 0.6, qNatural(p)) * step(qBreeze.w + 0.3, h)
+                 * (1.0 - smoothstep(0.7, 1.0, d)) * patches * (0.7 + 0.6 * r.z)
+                 * smoothstep(0.6, 2.0, length(vec3(p.x, h, p.y) - cameraPosition)); // (none filling the lens)
+      float a = r.x * 6.2832, ca = cos(a), sa = sin(a);
+      vec3 l = position * size;
+      l.xz = mat2(ca, -sa, sa, ca) * l.xz;
+      // wind sways the tips; the props flatten them, pushed out from under the drone
+      float t = aTip * aTip;
+      vec2 sway = qBreeze.xy * 0.03 * (0.6 + 0.4 * sin(qBreeze.z * 2.3 + r.y * 6.2832 + p.x * 0.4));
+      vec2 away = p - qWash.xz; float ad = length(away);
+      float wash = qWash.w * (1.0 - smoothstep(0.4, 3.5, ad)) * (0.75 + 0.25 * sin(qBreeze.z * 23.0 + r.x * 40.0));
+      vec2 push = ad > 1e-3 ? away / ad * wash * 0.32 : vec2(0.0);
+      l.xz += (sway + push) * t * size;
+      l.y *= 1.0 - wash * 0.55 * aTip;
+      pos = vec3(p.x, h - 0.03, p.y) + l;
+      // the ground's colour: darker at the root, a lighter yellower tip
+      col = g * mix(vec3(0.62, 0.66, 0.6), vec3(1.12, 1.16, 0.9), aTip) * (0.88 + 0.24 * r.y);
+    }
+  `;
+
+  class GrassCover {
+    /** [reach] m from the drone to the edge, tufts [cell] m apart. */
+    constructor(fine, terrain, reach, cell) {
+      this.T = terrain; this.fine = fine; this.cell = cell; this.R = Math.round(reach / cell);
+      this.uniforms = {
+        qGC: { value: new THREE.Vector4(1e7, 1e7, cell, this.R) },
+        qWash: { value: new THREE.Vector4(0, -1e4, 0, 0) },
+        qBreeze: { value: new THREE.Vector4(0, 0, 0, terrain.water) },
+      };
+    }
+
+    /** One tuft: a few thin blades leaning out from its root. */
+    static tuft() {
+      const rnd = mulberry32(17), pos = [], tip = [];
+      const BLADES = 9;
+      for (let b = 0; b < BLADES; b++) {
+        const a = (b / BLADES) * Math.PI * 2 + rnd() * 0.8, lean = 0.04 + rnd() * 0.14, hgt = 0.14 + rnd() * 0.22, w = 0.009 + rnd() * 0.009;
+        const sp = 0.04 + rnd() * 0.12, ox = Math.cos(a) * sp, oz = Math.sin(a) * sp, px = -Math.sin(a) * w, pz = Math.cos(a) * w;
+        pos.push(ox - px, 0, oz - pz, ox + px, 0, oz + pz, ox + Math.cos(a) * lean, hgt, oz + Math.sin(a) * lean);
+        tip.push(0, 0, 1);
+      }
+      return { pos: new Float32Array(pos), tip: new Float32Array(tip) };
+    }
+
+    mesh(material) {
+      const t = GrassCover.tuft(), side = this.R * 2 + 1;
+      const g = new THREE.InstancedBufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(t.pos, 3));
+      g.setAttribute('aTip', new THREE.BufferAttribute(t.tip, 1));
+      const cells = new Float32Array(side * side * 2);
+      for (let j = 0; j < side; j++) for (let i = 0; i < side; i++) { cells[(j * side + i) * 2] = i; cells[(j * side + i) * 2 + 1] = j; }
+      g.setAttribute('aCell', new THREE.InstancedBufferAttribute(cells, 2));
+      g.instanceCount = side * side;
+      const m = new THREE.Mesh(g, material);
+      m.frustumCulled = false; m.receiveShadow = true;
+      return (this._mesh = m);
+    }
+
+    follow(p, time, wind) {
+      const u = this.uniforms, T = this.T, c = this.cell;
+      u.qGC.value.x = Math.round(p.x / c) * c; u.qGC.value.y = Math.round(p.z / c) * c;
+      const above = p.y - T.heightAt(p.x, p.z);
+      u.qWash.value.set(p.x, p.y, p.z, 1 - Math.min(1, Math.max(0, (above - 0.4) / 3)));
+      u.qBreeze.value.x = wind ? wind.x : 0; u.qBreeze.value.y = wind ? wind.z : 0; u.qBreeze.value.z = time;
+      // off the detailed grid (where the fine ground is gone too): none
+      if (this._mesh) this._mesh.visible = !!this.fine._mesh && this.fine._mesh.visible;
+    }
+  }
+
   class FineGround {
     /** [segs] cells per side, [cell] m each. */
     constructor(terrain, segs, cell) {
@@ -173,7 +273,7 @@
       this.T = T; this.segs = segs; this.cell = cell; this.half = segs * cell / 2;
       // heights and smooth weights; colours (as the coarse mesh's vertices)
       const hs = new Float32Array(n * n * 4);
-      for (let k = 0; k < n * n; k++) { hs[k * 4] = T.H[k]; hs[k * 4 + 1] = T.S ? T.S[k] : 0; }
+      for (let k = 0; k < n * n; k++) { hs[k * 4] = T.H[k]; hs[k * 4 + 1] = T.S ? T.S[k] : 0; hs[k * 4 + 2] = T.M ? T.M[k] : 0; }
       const tex = (data) => {
         const t = new THREE.DataTexture(data, n, n, THREE.RGBAFormat, THREE.FloatType);
         t.magFilter = t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; t.needsUpdate = true;
@@ -564,6 +664,30 @@
       this.scene.add(inner); this.scene.add(far);
       this.fine.setColors(inner.children[0].geometry.attributes.color);
       this.scene.add(this.fine.mesh(fineMat));
+      // grass tufts around the drone (not on low quality: weak GPUs)
+      if (!low && T.def.grass !== false) {
+        this.grass = new GrassCover(this.fine, T, this.quality === 'medium' ? 22 : 30, 0.62);
+        this.scene.add(this.grass.mesh(this._grassMaterial()));
+      }
+    }
+
+    /** The tufts' material: lit like the ground (normals straight up), coloured by it. */
+    _grassMaterial() {
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide });
+      const G = this.grass;
+      mat.customProgramCacheKey = () => 'grass';
+      mat.onBeforeCompile = (sh) => {
+        Object.assign(sh.uniforms, this.fine.uniforms, G.uniforms);
+        sh.vertexShader = sh.vertexShader
+          .replace('#include <common>', '#include <common>\n' + NOISE_GLSL + FINE_GROUND_GLSL + GRASS_GLSL)
+          .replace('#include <color_vertex>', '#include <color_vertex>\nvec3 qGP, qGC; qGrassTuft(qGP, qGC); vColor.rgb = qGC;')
+          .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
+          .replace('#include <begin_vertex>', 'vec3 transformed = qGP;');
+        // both faces lit as the ground (three.js turns the normal round on a back face)
+        sh.fragmentShader = sh.fragmentShader
+          .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
+      };
+      return mat;
     }
 
     /** The ground's material: the map's colours with close-up detail (soil, grass and rock, with
@@ -952,6 +1076,7 @@
         this._showFar(c, d >= NEAR_TREES && d < maxD, zero); // (only a change costs anything)
       }
       if (this.fine) this.fine.follow(f);
+      if (this.grass) this.grass.follow(f, this.time, wind);
       for (const o of this.dynamic) o.update(dt, this.time);
     }
 
