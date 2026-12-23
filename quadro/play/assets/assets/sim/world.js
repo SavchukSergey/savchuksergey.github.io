@@ -14,6 +14,102 @@
     float qfbm(vec2 p){ float s=0.0, a=0.5; for(int i=0;i<5;i++){ s+=a*qnoise(p); p=p*2.03+vec2(17.0,9.0); a*=0.5; } return s; }
   `;
 
+  /** The ground's close-up detail, made here (no image to download): a tiling 256 x 256 texture,
+   *  R = soil and grass (clumps and fine grain), G = rock (cracks and strata, the bands
+   *  along v). R is also the height of the ground's small bumps (the terrain shader). */
+  function detailData(size = 256) {
+    // tiling value noise: the lattice wraps at `cells`
+    const lattice = (cells, seed) => {
+      const v = new Float32Array(cells * cells);
+      let x = seed * 2654435761 >>> 0;
+      for (let i = 0; i < v.length; i++) { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; v[i] = x / 4294967296; }
+      return (u, w) => {
+        const fx = u * cells, fz = w * cells, i = Math.floor(fx), j = Math.floor(fz), a = fx - i, b = fz - j;
+        const sa = a * a * (3 - 2 * a), sb = b * b * (3 - 2 * b);
+        const at = (ii, jj) => v[((jj % cells + cells) % cells) * cells + ((ii % cells + cells) % cells)];
+        return (at(i, j) * (1 - sa) + at(i + 1, j) * sa) * (1 - sb) + (at(i, j + 1) * (1 - sa) + at(i + 1, j + 1) * sa) * sb;
+      };
+    };
+    // (nothing finer than 8 texels: finer only sparkles on screen)
+    const oct = [4, 8, 16, 24, 32, 40].map((c, k) => lattice(c, 11 + k));
+    const fbm = (u, w, from, to) => { let s = 0, a = 1, n = 0; for (let k = from; k <= to; k++) { s += a * oct[k](u, w); n += a; a *= 0.55; } return s / n; };
+    const warp = lattice(8, 97), bands = lattice(16, 53);
+    const data = new Uint8Array(size * size * 4);
+    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+      const u = i / size, w = j / size, k = (j * size + i) * 4;
+      // soil and grass: clumps, then fine grain
+      const clump = fbm(u, w, 1, 3), fine = fbm(u, w, 4, 5);
+      const g = 0.5 + 0.9 * (clump - 0.5) + 0.9 * (fine - 0.5);
+      // rock: strata (bands along w, bent by a warp) broken by cracks
+      const sv = w * 6 + 0.9 * (warp(u, w) - 0.5);
+      const strata = 0.5 + 0.5 * Math.sin(sv * Math.PI * 2 + 3 * (bands(u, w * 0.25) - 0.5));
+      const crack = 1 - Math.min(1, Math.abs(oct[3](u, w) - 0.5) * 9);
+      const rk = 0.5 + 0.35 * (fbm(u, w, 0, 5) - 0.5) * 2 + 0.22 * (strata - 0.5) - 0.2 * crack * crack;
+      data[k] = Math.round(255 * Math.min(1, Math.max(0, g)));
+      data[k + 1] = Math.round(255 * Math.min(1, Math.max(0, rk)));
+      data[k + 2] = 0; data[k + 3] = 255;
+    }
+    return data;
+  }
+  let detailTex = null;
+  function detailTexture() {
+    if (detailTex) return detailTex;
+    const size = 256, t = new THREE.DataTexture(detailData(size), size, size, THREE.RGBAFormat);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+    return (detailTex = t);
+  }
+
+  // the terrain's close-up detail (see qTerrainDetail) and the ground's small bumps
+  const TERRAIN_DETAIL_GLSL = `
+    // signed (around 0): soil and grass at 4, 19 and 71 m, each fading out with distance as it
+    // gets too fine to see (no shimmer, no visible repeat); rock on the steep projected from the
+    // three axes at 11 and 37 m (no stretching on cliffs, strata across them)
+    float qTerrainDetail(vec3 p, vec3 n, float steep, float dist) {
+      float f1 = 1.0 - smoothstep(5.0, 70.0, dist), f2 = 1.0 - smoothstep(20.0, 320.0, dist), f3 = 1.0 - smoothstep(80.0, 1100.0, dist);
+      float t1 = texture2D(tDetail, p.xz / 4.0).r;
+    #ifndef QLOW
+      // (on a slope, from the side too: seen from above only, it stretched into streaks)
+      float side = smoothstep(0.08, 0.3, 1.0 - n.y);
+      if (side > 0.001) {
+        vec2 bs = pow(abs(n.xz), vec2(4.0)); bs /= max(bs.x + bs.y, 1e-4);
+        float ts = texture2D(tDetail, vec2(p.z, p.y) / 4.0).r * bs.x + texture2D(tDetail, vec2(p.x, p.y) / 4.0).r * bs.y;
+        t1 = mix(t1, ts, side * 0.7);
+      }
+    #endif
+      float g = 0.32 * (t1 - 0.5) * f1 * qAmt; // (the grain: soil and grass, hardly any on sand)
+    #ifndef QLOW
+      g += 0.45 * (texture2D(tDetail, p.xz / 19.0 + vec2(0.37, 0.71)).r - 0.5) * f2;
+      g += 0.42 * (texture2D(tDetail, p.xz / 71.0 + vec2(0.13, 0.29)).r - 0.5) * f3;
+      float rk = 0.0;
+      if (steep > 0.001) { // (flat ground, most of it: no rock to sample)
+      vec3 b = pow(abs(n), vec3(4.0)); b /= (b.x + b.y + b.z);
+      vec2 px = vec2(p.z, p.y * 1.6), py = p.xz, pz = vec2(p.x, p.y * 1.6);
+      float r1 = texture2D(tDetail, px / 11.0).g * b.x + texture2D(tDetail, py / 11.0).g * b.y + texture2D(tDetail, pz / 11.0).g * b.z;
+      float r2 = texture2D(tDetail, px / 37.0).g * b.x + texture2D(tDetail, py / 37.0).g * b.y + texture2D(tDetail, pz / 37.0).g * b.z;
+      // layers in the rock seen from far: long horizontal bands on the walls
+      float r3 = texture2D(tDetail, vec2((p.x + p.z) / 140.0, p.y / 9.0)).g;
+      rk = 0.5 * (r1 - 0.5) * (1.0 - smoothstep(10.0, 200.0, dist)) + 0.45 * (r2 - 0.5) * (1.0 - smoothstep(40.0, 900.0, dist))
+               + 0.32 * (r3 - 0.5) * (1.0 - b.y) * (1.0 - smoothstep(300.0, 3000.0, dist));
+      }
+    #else
+      g += 0.38 * (texture2D(tDetail, p.xz / 19.0 + vec2(0.37, 0.71)).r - 0.5) * f2;
+      float rk = 0.6 * (texture2D(tDetail, p.xz / 23.0).g - 0.5) * (1.0 - smoothstep(30.0, 600.0, dist));
+    #endif
+      return mix(g, rk, steep);
+    }
+    // the ground's small bumps tilting the surface (world space): the soil texture's slope, from
+    // samples either side (filtered like the colour, so it doesn't sparkle with distance)
+    vec3 qBumpNormal(vec3 p, vec3 n) {
+      const float e = 0.06;
+      vec2 uv = p.xz / 4.0;
+      float hx = texture2D(tDetail, uv + vec2(e / 4.0, 0.0)).r - texture2D(tDetail, uv - vec2(e / 4.0, 0.0)).r;
+      float hz = texture2D(tDetail, uv + vec2(0.0, e / 4.0)).r - texture2D(tDetail, uv - vec2(0.0, e / 4.0)).r;
+      return normalize(n - vec3(hx, 0.0, hz) * 1.6);
+    }
+  `;
+
   // ---------------------------------------------------------------- geometry helpers
   function part(geo, colorHex, matrix) {
     let g = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -354,13 +450,22 @@
     // --------------------------------------------------------------- terrain
     *_setupTerrain() {
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 });
+      // the ground's close-up detail (soil, grass and rock, with a bump), over the map's colours;
+      // low quality: one sample each, no bump (weak GPUs: TVs, old phones)
+      const low = this.quality === 'low', tex = detailTexture(), amt = this.terrain.def.detail ?? 1, rockAmt = this.terrain.def.rockDetail ?? (this.terrain.def.detail ?? 1);
+      mat.defines = Object.assign(mat.defines || {}, low ? { QLOW: '' } : {});
+      mat.customProgramCacheKey = () => 'terrain' + (low ? '-low' : '');
       mat.onBeforeCompile = (sh) => {
+        sh.uniforms.tDetail = { value: tex };
+        sh.uniforms.qAmt = { value: amt };
+        sh.uniforms.qRockAmt = { value: rockAmt };
         sh.vertexShader = sh.vertexShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
-          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(position, 1.0)).xyz;');
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(position, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);');
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\n' + NOISE_GLSL)
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\n' + NOISE_GLSL + TERRAIN_DETAIL_GLSL)
           .replace('#include <color_fragment>', `#include <color_fragment>
+            float qNear = 0.0, qSteep = 0.0; vec3 qN = vec3(0.0, 1.0, 0.0);
             {
               float dist = length(vWPos - cameraPosition);
               float n1 = qnoise(vWPos.xz * 0.08);
@@ -372,7 +477,23 @@
               float f4 = 1.0 - smoothstep(2.0, 25.0, dist);
               float d = (n1 - 0.5) * 0.30 + (n2 - 0.5) * 0.30 * f2 + (n3 - 0.5) * 0.30 * f3 + (n4 - 0.5) * 0.25 * f4;
               diffuseColor.rgb *= 1.0 + d;
-            }`);
+              // soil and grass on the flat, rock on the steep (strata on the cliffs); less on snow
+              // and sand (bright, smooth); each map sets how much (paved maps, sand: little)
+              vec3 wn = normalize(vWNorm);
+              float steep = qSteep = smoothstep(0.30, 0.55, 1.0 - wn.y);
+              float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+              float qSoft = 1.0 - 0.7 * smoothstep(0.45, 0.75, lum);
+              float qFade = qSoft * mix(qAmt, qRockAmt * 1.4, steep);
+              qNear = (1.0 - smoothstep(4.0, 35.0, dist)) * qSoft * qAmt * qAmt; // the bump: only close up (farther it shimmers)
+              diffuseColor.rgb *= 1.0 + qTerrainDetail(vWPos, wn, steep, dist) * qFade;
+            #ifndef QLOW
+              if (dist < 35.0) qN = qBumpNormal(vWPos, wn);
+            #endif
+            }`)
+          .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+            #ifndef QLOW
+              if (qNear > 0.001) normal = normalize(mix(normal, normalize((viewMatrix * vec4(qN, 0.0)).xyz), qNear * (1.0 - qSteep)));
+            #endif`);
       };
       const [inner, far] = yield* this.terrain.buildMeshesSteps(mat);
       this.scene.add(inner); this.scene.add(far);
@@ -830,5 +951,5 @@
     addCollider(min, max, kind) { this.colliders.push({ min, max, kind }); }
   }
 
-  window.QWorld = { riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS };
+  window.QWorld = { riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS, detailData };
 })();

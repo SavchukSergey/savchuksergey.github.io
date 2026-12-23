@@ -97,6 +97,7 @@
     },
     city: {
       name: 'City Blocks',
+      detail: 0.35, // (paved: little of the soil's close-up detail)
       seed: 2025,
       water: -1000,
       sun: [0.4, 0.66, 0.3],
@@ -123,6 +124,7 @@
     },
     warehouse: {
       name: 'Warehouse',
+      detail: 0.35, // (paved: little of the soil's close-up detail)
       seed: 3131,
       water: -1000,
       sun: [0.5, 0.6, 0.3],
@@ -146,6 +148,7 @@
     },
     bando: {
       name: 'Bando',
+      detail: 0.35, // (paved: little of the soil's close-up detail)
       seed: 6161,
       water: -1000,
       sun: [-0.45, 0.55, 0.4],
@@ -254,6 +257,7 @@
     },
     canyon: {
       name: 'Desert Canyon',
+      detail: 0.5, rockDetail: 1.5, // (sand: smooth; the walls: layered rock)
       seed: 777,
       water: -1000,
       sun: [0.55, 0.5, -0.4],
