@@ -52,7 +52,7 @@
       if (!this.enabled) return;
       if (!this.started) this.start();
       if (!this.ctx) return;
-      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => { });
+      this.wake();
       const t = this.ctx.currentTime;
       const big = drone.p.gimbal;
       const base = big ? 55 : 80, span = big ? 260 : 520;
@@ -88,7 +88,27 @@
       if (ctx.state !== 'closed') ctx.close().catch(() => { });
     }
 
-    silence() { if (this.ctx && this.master) { const t = this.ctx.currentTime; this.master.gain.setTargetAtTime(0, t, 0.05); this.windGain.gain.setTargetAtTime(0, t, 0.05); } }
+    /** Fades out, then suspends the audio context (paused, hidden, a replay stopped): silent
+     *  oscillators would keep the audio thread busy, draining the battery. */
+    silence() {
+      if (!this.ctx || !this.master) return;
+      if (this.quiet) return; // (already fading or asleep: called every frame while a replay waits)
+      this.quiet = true;
+      const t = this.ctx.currentTime;
+      this.master.gain.setTargetAtTime(0, t, 0.05);
+      this.windGain.gain.setTargetAtTime(0, t, 0.05);
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = setTimeout(() => {
+        if (this.quiet && this.ctx && this.ctx.state === 'running') this.ctx.suspend().catch(() => { });
+      }, 300);
+    }
+
+    /** Back from [silence]: the context runs again. */
+    wake() {
+      this.quiet = false;
+      clearTimeout(this.sleepTimer);
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => { });
+    }
   }
 
   window.QAudio = { SimAudio };

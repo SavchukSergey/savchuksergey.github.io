@@ -667,12 +667,23 @@
       this.skyMat.uniforms.time.value = this.time;
       if (this.waterMat) this.waterMat.uniforms.time.value = this.time;
       this.sky.position.copy(camPos);
-      // shadow follows the drone
+      // shadow follows the drone, moved in whole shadow-map texels across the light (its camera's
+      // right and up axes): edges then rasterise the same each frame instead of crawling
       const f = focus || camPos;
-      const snap = 2;
-      const tx = Math.round(f.x / snap) * snap, ty = Math.round(f.y / snap) * snap, tz = Math.round(f.z / snap) * snap;
-      this.sun.target.position.set(tx, ty, tz);
-      this.sun.position.set(tx, ty, tz).addScaledVector(this.lightDir, 400);
+      if (!this._lx) {
+        const L = this.lightDir;
+        this._lx = new THREE.Vector3(0, 1, 0).cross(L); // the shadow camera's right...
+        if (this._lx.lengthSq() < 1e-8) this._lx.set(1, 0, 0); // (a sun straight overhead)
+        this._lx.normalize();
+        this._ly = L.clone().cross(this._lx).normalize();           // ...and up (three.js lookAt, up = +y)
+        this._t = new THREE.Vector3();
+        const sh = this.sun.shadow;
+        this._texel = sh && sh.mapSize.x ? (sh.camera.right - sh.camera.left) / sh.mapSize.x : 2;
+      }
+      const k = this._texel, u = Math.round(f.dot(this._lx) / k) * k, v = Math.round(f.dot(this._ly) / k) * k, w = f.dot(this.lightDir);
+      const t = this._t.copy(this._lx).multiplyScalar(u).addScaledVector(this._ly, v).addScaledVector(this.lightDir, w);
+      this.sun.target.position.copy(t);
+      this.sun.position.copy(t).addScaledVector(this.lightDir, 400);
       if (this.rainMat) {
         const u = this.rainMat.uniforms;
         u.cam.value.copy(camPos); u.time.value = this.time;

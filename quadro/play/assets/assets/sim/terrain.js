@@ -180,7 +180,13 @@
       // a creek runs north to south through the forest, east of the ring course
       rivers: [{ pts: [[260, -7000], [240, -2600], [190, -1300], [180, -600], [210, -100], [160, 500], [260, 1500], [200, 7000]], width: 16, depth: 2, top: 9, end: -14, meander: 45, wavelength: 200, plain: 22, bank: 4, reach: 260 }],
       riparian: 'broad',
-      raw(N, x, z) { return 12 * N.fbm(x / 400, z / 400, 4) + 3 * N.fbm(x / 70, z / 70, 3) + 120 * smoothstep(800, 1150, Math.hypot(x, z)) * N.ridged(x / 600, z / 600, 4); },
+      // flat around the pad (the courses), rolling forested hills beyond, mountains at the edge
+      raw(N, x, z, T) {
+        const r = Math.hypot(x, z), q = T && T.riverNear(x, z);
+        // (the hills ease off towards the creek: its valley floor stays low and its banks dry)
+        const hills = 26 * smoothstep(260, 520, r) * (q ? smoothstep(60, 260, q.d) : 1);
+        return 12 * N.fbm(x / 400, z / 400, 4) + 3 * N.fbm(x / 70, z / 70, 3) + hills * N.fbm(x / 300 + 11, z / 300 - 4, 4) + 120 * smoothstep(800, 1150, r) * N.ridged(x / 600, z / 600, 4);
+      },
       color(N, x, z, h, slope, out) {
         const n1 = N.n2(x / 60, z / 60), n2 = N.n2(x / 12 + 3, z / 12);
         mix3(C.grass3, lin(0x3e5a26), clamp(0.5 + 0.5 * n1, 0, 1), out);
@@ -190,7 +196,8 @@
       },
       vegetation(N, x, z, h, slope, rnd) {
         if (slope > 0.5) return null;
-        const dense = 1 - smoothstep(450, 650, Math.hypot(x, z));
+        // dense near the pad, and in the old forest to the south-west (the rescue's search area)
+        const dense = Math.max(1 - smoothstep(450, 650, Math.hypot(x, z)), 1 - smoothstep(170, 260, Math.hypot(x + 420, z + 450)));
         const p = 0.25 + 0.6 * dense;
         if (rnd > p) return null;
         return N.n2(x / 70, z / 70 + 5) > -0.25 ? 'pine' : 'broad';

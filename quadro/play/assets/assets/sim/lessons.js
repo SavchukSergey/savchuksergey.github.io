@@ -458,7 +458,8 @@
       if (world.addCollider) world.addCollider(new V3(x - 0.5, y - 1, z - 0.5), new V3(x + 0.5, y + 18.8, z + 0.5), 'building');
       this.reset();
     }
-    reset() { super.reset(); this.swept = 0; this.lastA = null; this.bad = 0; this.rs = []; }
+    // the radius kept as running sums (n, sum, sum of squares), not a list: 60 samples a second for as long as one circles
+    reset() { super.reset(); this.swept = 0; this.lastA = null; this.bad = 0; this.rn = 0; this.rsum = 0; this.rsq = 0; }
     shotView(world) { const [x, z] = this.subject; return this.shotAt(world, x, this.base + 9, z, 26, 2); }
     markers() { return [[this.subject[0], this.subject[1], this.done ? 2 : 0]]; }
     update(dt, d) {
@@ -469,12 +470,11 @@
       const a = Math.atan2(dz, dx);
       if (inR && inH && aimed && !d.onGround) {
         if (this.lastA != null) { let da = a - this.lastA; da -= 2 * Math.PI * Math.round(da / (2 * Math.PI)); this.swept += da; }
-        this.lastA = a; this.bad = 0; this.rs.push(r);
-      } else if (this.lastA != null && (this.bad += dt) > 1) { this.swept = 0; this.lastA = null; this.rs = []; } // broken off: start again
+        this.lastA = a; this.bad = 0; this.rn++; this.rsum += r; this.rsq += r * r;
+      } else if (this.lastA != null && (this.bad += dt) > 1) { this.swept = 0; this.lastA = null; this.rn = 0; this.rsum = 0; this.rsq = 0; } // broken off: start again
       const deg = Math.abs(this.swept) * DEGR;
       if (deg >= 360) {
-        const mean = this.rs.reduce((s_, v) => s_ + v, 0) / this.rs.length;
-        const sd = Math.sqrt(this.rs.reduce((s_, v) => s_ + (v - mean) * (v - mean), 0) / this.rs.length);
+        const mean = this.rsum / this.rn, sd = Math.sqrt(Math.max(0, this.rsq / this.rn - mean * mean));
         this.done = true;
         this.resultText = tr('orbitDone', { r: mean.toFixed(0), sd: sd.toFixed(1) });
         return { text: this.resultText, progress: 1, done: true, score: sd };

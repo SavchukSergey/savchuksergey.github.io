@@ -91,7 +91,9 @@
   }
 
   /** Someone lost in an area: fly there, search it low enough to see under the trees, then hover
-   *  over them for a moment (the position goes to the rescuers). o: {area: [x, z], r, at: [x, z]}. */
+   *  over them for a moment (the position goes to the rescuers). Only the area is known (their
+   *  phone's last rough fix); after o.smokeAfter s of searching in it they light an orange smoke
+   *  signal, seen from afar. o: {area: [x, z], r, at: [x, z], smokeAfter}. */
   class Search extends Objective {
     prepare(world) {
       const [x, z] = this.o.at;
@@ -124,10 +126,27 @@
       world.scene.add(g);
       this.hiker = g;
       this.top = new V3(x, y + 1.7, z);
+      // the smoke signal: a soft plume widening and paling as it rises, drifting a little (nested
+      // faint cones: bright orange low down, a wide hazy top)
+      const smoke = new THREE.Group();
+      for (const [r0, r1, h, a, col] of [[0.9, 16, 58, 0.07, 0xd09060], [0.7, 9, 42, 0.11, 0xf08a40], [0.4, 3.5, 22, 0.22, 0xff7a20]]) {
+        const c = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, h, 16, 1, true), glowMat(col, a));
+        c.position.y = h / 2;
+        smoke.add(c);
+      }
+      smoke.position.set(x + 2, y, z + 1);
+      world.scene.add(smoke);
+      this.smoke = smoke;
     }
-    reset() { this.s = { found: false, hold: 0, sent: false }; }
-    sync() { if (this.wall) this.wall.visible = !this.s.found; }
-    always(dt, d, m) { if (this.arm) this.arm.rotation.z = this.s.sent ? 0.2 : 0.4 + 0.5 * Math.sin(m.time * 5); }
+    reset() { this.s = { found: false, hold: 0, sent: false, searched: 0, smoke: false }; }
+    sync() {
+      if (this.wall) this.wall.visible = !this.s.found;
+      if (this.smoke) this.smoke.visible = this.s.smoke && !this.s.sent;
+    }
+    always(dt, d, m) {
+      if (this.arm) this.arm.rotation.z = this.s.sent ? 0.2 : 0.4 + 0.5 * Math.sin(m.time * 5);
+      if (this.smoke && this.smoke.visible) { this.smoke.rotation.z = 0.06 * Math.sin(m.time * 0.4); this.smoke.rotation.x = 0.05 * Math.sin(m.time * 0.3 + 1); }
+    }
     update(dt, d) {
       const s = this.s, [ax, az] = this.o.area;
       const dh = Math.hypot(d.pos.x - this.top.x, d.pos.z - this.top.z), up = d.pos.y - this.top.y;
@@ -135,7 +154,12 @@
         const da = Math.hypot(d.pos.x - ax, d.pos.z - az);
         if (da > this.o.r) return { text: tr('rescueGoTo', { d: m0(da - this.o.r) }), progress: 0.1 };
         if (dh < Search.SPOT_R && up < Search.SPOT_H) { s.found = true; this.sync(); }
-        else return { text: tr(d.agl > Search.SPOT_H ? 'rescueTooHigh' : 'rescueSearch', { h: Search.SPOT_H }), progress: 0.3 };
+        else {
+          s.searched += dt;
+          if (!s.smoke && this.o.smokeAfter != null && s.searched >= this.o.smokeAfter) { s.smoke = true; this.sync(); }
+          const key = d.agl > Search.SPOT_H ? 'rescueTooHigh' : s.smoke ? 'rescueSmoke' : 'rescueSearch';
+          return { text: tr(key, { h: Search.SPOT_H }), progress: 0.3 };
+        }
       }
       const over = dh < Search.MARK_R && up > Search.MARK_H[0] && up < Search.MARK_H[1] && !d.onGround;
       s.hold = over ? s.hold + dt : 0;
@@ -364,21 +388,26 @@
 
   // ------------------------------------------------------------------------------------------
   // The missions. Each makes fresh objectives (a mission is built once per flight).
-  const TURBINE_AT = [-108, 62];
+  // the wind farm on the ridge north-west of the pad (Green Hills): two turbines 190 m apart
+  const TURBINES = [[-433, 250], [-442, 442]];
   const DEFS = {
-    mission_rescue: () => ({ steps: [new Search({ area: [-170, -190], r: 60, at: [-142, -221] }), new LandHome()] }),
-    // a first-aid kit for a mountain hut, 380 m away and 40 m up, over a 70 m ridge
-    mission_delivery: () => ({ steps: [new Deliver({ at: [-190, 329], kg: 0.3 }), new LandHome()] }),
-    // a wind turbine on the ridge west of the pad: the door, a tower flange, the nacelle's back
-    // and a blade tip, each photographed from 5-15 m
+    // a hiker lost somewhere in a 140 m circle of dense forest 600 m south-west; smoke after 2.5 min
+    mission_rescue: () => ({ steps: [new Search({ area: [-420, -450], r: 140, at: [-352, -536], smokeAfter: 150 }), new LandHome()] }),
+    // a 500 g first-aid kit for a mountain hut 950 m west, 70 m up, past a ridge 170 m above home
+    mission_delivery: () => ({ steps: [new Deliver({ at: [-904, -294], kg: 0.5 }), new LandHome()] }),
+    // the wind farm: on each turbine three points (door or tower flange, the nacelle's back, a
+    // blade tip), each photographed from 5-15 m
     mission_inspection: () => {
-      const [x, z] = TURBINE_AT;
+      const [[ax, az], [bx, bz]] = TURBINES;
       return {
-        props: [{ prepare: (w) => { w.terrain.addFlatten(x, z, 6, 14); w.terrain.reserve(x, z, 30); }, build: (w) => new Turbine(w, x, z) }],
+        props: TURBINES.map(([x, z]) => ({ prepare: (w) => { w.terrain.addFlatten(x, z, 6, 14); w.terrain.reserve(x, z, 30); }, build: (w) => new Turbine(w, x, z) })),
         steps: [
           new Photos({
             min: 5, max: 15,
-            points: [[x + 1.5, 4, z, 1, 0], [x - 1.2, 26, z, -1, 0], [x - 3.45, Turbine.HUB_H, z, -1, 0], [...Turbine.bladePoint(x, z, 210, 1.5), 1, 0]],
+            points: [
+              [ax + 1.5, 4, az, 1, 0], [ax - 3.45, Turbine.HUB_H, az, -1, 0], [...Turbine.bladePoint(ax, az, 210, 1.5), 1, 0],
+              [bx - 1.2, 26, bz, -1, 0], [bx - 3.45, Turbine.HUB_H, bz, -1, 0], [...Turbine.bladePoint(bx, bz, 330, 1.5), 1, 0],
+            ],
           }),
           new LandHome(),
         ],

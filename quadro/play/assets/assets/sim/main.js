@@ -65,6 +65,7 @@
     });
     renderer.domElement.addEventListener('webglcontextrestored', () => {
       state.gfxLost = false; state.last = performance.now(); state.dirty = true;
+      lastErr = ''; // (lost again later: said again, though within the repeat filter's 10 s)
       send({ t: 'event', e: 'gfxRestored', msg: '' }); // the app takes its "graphics lost" banner down
     });
     camera.near = 0.05;
@@ -121,6 +122,8 @@
   window.__sim = state; // debugging handle
   const audio = new window.QAudio.SimAudio();
   window.addEventListener('pagehide', () => audio.dispose());
+  // a hidden tab or a backgrounded app: no sound, and the audio thread asleep (it wakes with the next frame)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) audio.silence(); });
   resize();
 
   function handle(m) {
@@ -193,7 +196,7 @@
         d.setMode(m.v); state.cfg.mode = m.v;
         break;
       case 'pause': state.paused = !!m.v; if (state.paused) audio.silence(); break;
-      case 'render': state.hidden = !m.v; break;
+      case 'render': state.hidden = !m.v; if (state.hidden) audio.silence(); break;
       case 'sound': audio.setEnabled(!!m.v); break;
       case 'replay': replayCommand(m); break;
     }
@@ -698,7 +701,9 @@ load ms  ${perf.load}` : '');
     state.dirty = false; state.wasStill = still;
     if (still && now > state.wakeT && now - state.drawnT < STILL_REDRAW_MS) return;
     state.drawnT = now;
-    if (!still) {
+    // (a replay catching up with a seek is slow on purpose: not a sign of a slow GPU)
+    if (state.replay && state.replay.seekTo != null) { state.fpsAcc = 0; state.fpsN = 0; state.slowT = 0; }
+    else if (!still) {
       state.fpsAcc += dt; state.fpsN++;
       if (state.fpsAcc > 0.5) { state.fps = state.fpsN / state.fpsAcc; state.fpsAcc = 0; state.fpsN = 0; adaptQuality(state.fps); }
     }

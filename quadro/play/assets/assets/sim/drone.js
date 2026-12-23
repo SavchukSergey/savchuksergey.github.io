@@ -20,6 +20,7 @@
       rateP: [7, 7.5, 7], rateI: [14, 12, 14], maxAngle: 35,
       angleP: 3.6, crashSpeed: 4.5, camTilt: 0, gimbal: true, vision: true, fovDiag: 84,
       yawMax: 150,                // camera drones yaw slowly (deg/s), whatever the rate profile
+      gpsMaxSpeed: 7,             // what it reaches at the GPS tilt limit (the default 9 it can't)
       color: 0xd8dde3,
     },
     fpv: {
@@ -42,6 +43,7 @@
       rateP: [15, 27, 15], rateI: [32, 60, 32],
       angleP: 6.5, crashSpeed: 6, camTilt: 15, gimbal: false, fovDiag: 150,
       obstacleCrash: 5,           // ducted props: a whoop bounces off walls
+      assistSpeed: 7,             // GPS mode speed (not DJI firmware: no gpsMaxSpeed): what the ducts allow at its tilt limit
       color: 0x355a8a, ducts: true,
     },
 
@@ -157,7 +159,7 @@
     itermRelaxRate: 40 * DEG,     // setpoint high-pass (rad/s) above which I-term accumulation stops
     itermErrLimit: 120 * DEG,     // rate error (rad/s) above which I stops integrating (P handles transients)
     topContactReach: 0.3,         // a contact point this far (m) below a box top is resting on it
-    rateFF: 0.8,                  // rate loop setpoint feed-forward (Betaflight 'FF'): the setpoint's
+    rateFF: 0.5,                  // rate loop setpoint feed-forward (Betaflight 'FF'): the setpoint's
                                   // angular acceleration is commanded directly, P only trims the rest
     flapAccel: 0.1,              // blade flapping: rad/s^2 of nose-up per m/s of edgewise airflow at hover thrust
     gustAccel: 0.5,               // turbulence rocks the drone: rad/s^2 per m/s of gust strength
@@ -197,6 +199,9 @@
     leeShelter: 0.7,              // fraction of the mean wind blocked in full lee
     leeGust: 0.6,                 // extra gust strength (x wind speed) in full lee
   });
+  /** GPS mode's speed at full stick (m/s) for preset [p]. */
+  const gpsSpeed = (p) => p.gpsMaxSpeed || p.assistSpeed || TUNING.gpsMaxSpeed;
+
   // distances upwind (m) where the terrain is checked for shelter
   const LEE_SAMPLES = [15, 35, 70, 140];
 
@@ -421,7 +426,7 @@
       if (r.phase === 'climb') out.vy = clamp((targetY - this.pos.y) * 0.8, 0.6, p.gpsClimbRate || TUNING.gpsClimbRate);
       else if (r.phase === 'return') {
         // speed tapers so the drone stops over the pad (braking at gpsBrake)
-        const v = Math.min(TUNING.rthSpeed, p.gpsMaxSpeed || TUNING.gpsMaxSpeed, Math.sqrt(2 * TUNING.gpsBrake * 0.6 * dist));
+        const v = Math.min(TUNING.rthSpeed, gpsSpeed(p), Math.sqrt(2 * TUNING.gpsBrake * 0.6 * dist));
         out.vx = dx / dist * v; out.vz = dz / dist * v;
         out.vy = clamp((targetY - this.pos.y) * 1.2, -1.5, 1.5);
         if (dist > 8) out.yaw = Math.atan2(-dx, -dz); // nose towards home (yaw of the forward axis -z)
@@ -512,7 +517,7 @@
       } else {
         this.hdgT = null;
         // beginner / GPS (or failsafe = auto land)
-        const vmax = p.gpsMaxSpeed || TUNING.gpsMaxSpeed, yawH = e.y;
+        const vmax = gpsSpeed(p), yawH = e.y;
         const fx = -Math.sin(yawH), fz = -Math.cos(yawH), rx = Math.cos(yawH), rz = -Math.sin(yawH);
         let sp = mode === 'failsafe' ? 0 : inp.pitch, sr = mode === 'failsafe' ? 0 : inp.roll;
         // stick -> desired velocity (with expo), then ramp the commanded velocity towards it at a
@@ -758,6 +763,12 @@
     step(dt, inp) {
       if (!(dt > 0)) return;
       dt = Math.min(dt, Drone.MAX_DT);
+      // a stick that isn't a finite number (NaN, a missing field) is centred: one bad value would
+      // turn the drone's state into NaN for good
+      if (inp && !(Number.isFinite(inp.roll) && Number.isFinite(inp.pitch) && Number.isFinite(inp.yaw) && Number.isFinite(inp.throttle))) {
+        const f = (v, d) => (Number.isFinite(v) ? v : d);
+        inp = { ...inp, roll: f(inp.roll, 0), pitch: f(inp.pitch, 0), yaw: f(inp.yaw, 0), throttle: f(inp.throttle, 0) };
+      }
       const n = Math.ceil(dt / Drone.STEP - 1e-9), h = dt / n;
       for (let i = 0; i < n; i++) this._step(h, inp);
     }
