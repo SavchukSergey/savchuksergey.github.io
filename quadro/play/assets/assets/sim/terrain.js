@@ -549,6 +549,7 @@
   const FLATTEN_DRY_MARGIN = 1.0;
   const FAR_SIZE = 14000, FAR_SEGS = 175;
   const Erosion = { LIMIT: 10 };
+  const Smooth = { BEND0: 0.4, BEND1: 1.5 }; // (m: second difference over one cell) curve full..none
 
   /** `count` drops of rain over the grid H (n x n vertices, `step` m apart): see Terrain._erodeSteps.
    *  (A plain function: the loop runs many times faster than inside the generator.) */
@@ -706,6 +707,22 @@
       }
       this.H = H; this.n = n;
       yield* this._erodeSteps();
+      this._smoothWeights();
+    }
+
+    /** this.S (0..1 per vertex): how far heightAt (and the fine mesh) follow a smooth curve
+     *  through the vertices rather than the triangles. None where the ground is kept as it was
+     *  (this.M: pads, sites, rivers, shores, paved maps) and none on sharp breaks (cliff tops and
+     *  feet): a curve there swings metres past the vertices. */
+    _smoothWeights() {
+      const n = this.n, H = this.H, M = this.M, S = this.S = new Float32Array(n * n);
+      for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
+        const k = j * n + i;
+        if (!M || M[k] === 0) continue;
+        const h2 = 2 * H[k], bend = Math.max(Math.abs(H[k - 1] + H[k + 1] - h2), Math.abs(H[k - n] + H[k + n] - h2),
+          Math.abs(H[k - n - 1] + H[k + n + 1] - h2) / 2, Math.abs(H[k - n + 1] + H[k + n - 1] - h2) / 2);
+        S[k] = M[k] * (1 - smoothstep(Smooth.BEND0, Smooth.BEND1, bend));
+      }
     }
 
     /** Rain wearing the land down: drops run downhill over the detailed grid, picking up soil
@@ -717,9 +734,9 @@
     *_erodeSteps() {
       const amount = this.def.erosion ?? 1;
       const n = this.n, H = this.H, step = this.step, E = this.E = new Float32Array(n * n);
-      if (!(amount > 0)) return;
-      // where it may change the ground (0..1)
-      const mask = new Float32Array(n * n);
+      // where it may change the ground (0..1); kept as this.M: the smooth surface (heightAt, the
+      // fine mesh near the drone) stays off the same places
+      const mask = this.M = new Float32Array(n * n);
       for (let j = 0; j < n; j++) {
         const z = -this.half + j * step;
         for (let i = 0; i < n; i++) {
@@ -735,6 +752,7 @@
         }
         if (j % 32 === 31) yield;
       }
+      if (!(amount > 0)) { if (this.def.erosion === 0) mask.fill(0); return; } // (paved: no curves either)
       const rand = window.QNoise.mulberry32((this.def.seed || 1) * 7919 + 13);
       const drops = Math.round(n * n * 0.3 * amount);
       for (let done = 0; done < drops; done += 8000) {
@@ -743,8 +761,34 @@
       }
     }
 
-    // Exact height of the rendered triangle surface.
+    /** The ground's height: a smooth surface through the grid's vertices (Catmull-Rom), as the
+     *  fine mesh near the camera draws it (world.js, the same sum on the GPU); farther off, the
+     *  coarser triangles drawn there differ from it by centimetres. Where the ground is kept as
+     *  it was (pads and sites, rivers, shores, paved maps) and on sharp breaks it is the
+     *  triangles (this.S): a curve through a pad's edge would dip below the pad. */
     heightAt(x, z) {
+      const fx = (x + this.half) / this.step, fz = (z + this.half) / this.step;
+      const i = Math.floor(fx), j = Math.floor(fz);
+      if (i < 0 || j < 0 || i >= this.segs || j >= this.segs) return this._farHeight(x, z);
+      if (i < 1 || j < 1 || i >= this.segs - 1 || j >= this.segs - 1) return this.triangleHeight(x, z);
+      const u = fx - i, v = fz - j, n = this.n, H = this.H;
+      const u2 = u * u, u3 = u2 * u, v2 = v * v, v3 = v2 * v;
+      const a0 = (-u + 2 * u2 - u3) / 2, a1 = (2 - 5 * u2 + 3 * u3) / 2, a2 = (u + 4 * u2 - 3 * u3) / 2, a3 = (u3 - u2) / 2;
+      const b0 = (-v + 2 * v2 - v3) / 2, b1 = (2 - 5 * v2 + 3 * v3) / 2, b2 = (v + 4 * v2 - 3 * v3) / 2, b3 = (v3 - v2) / 2;
+      let h = 0, k = (j - 1) * n + i - 1;
+      for (let q = 0; q < 4; q++, k += n) {
+        const row = a0 * H[k] + a1 * H[k + 1] + a2 * H[k + 2] + a3 * H[k + 3];
+        h += (q === 0 ? b0 : q === 1 ? b1 : q === 2 ? b2 : b3) * row;
+      }
+      const M = this.S;
+      if (!M) return h;
+      // how smooth here: the mask, blended across the cell (continuous: no step at its edges)
+      const c = j * n + i, m = (M[c] * (1 - u) + M[c + 1] * u) * (1 - v) + (M[c + n] * (1 - u) + M[c + n + 1] * u) * v;
+      return m >= 1 ? h : this.triangleHeight(x, z) * (1 - m) + h * m;
+    }
+
+    /** Height of the detailed grid's triangles (as drawn beyond the fine mesh). */
+    triangleHeight(x, z) {
       const fx = (x + this.half) / this.step, fz = (z + this.half) / this.step;
       const i = Math.floor(fx), j = Math.floor(fz);
       if (i < 0 || j < 0 || i >= this.segs || j >= this.segs) return this._farHeight(x, z);

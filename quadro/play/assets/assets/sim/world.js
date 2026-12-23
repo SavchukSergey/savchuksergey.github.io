@@ -110,6 +110,112 @@
     }
   `;
 
+  /** The smooth heights near the drone, the same sum as Terrain.heightAt (Catmull-Rom through
+   *  the grid's vertices, blended to its triangles by Terrain.S) done in a vertex shader over a
+   *  small fine grid that moves with the drone. Towards its rim it turns into the triangles, so
+   *  it meets the coarse mesh (which skips the square inside the rim) without a step. */
+  const FINE_GROUND_GLSL = `
+    uniform sampler2D qHS;   // per vertex of the terrain grid: height, smooth weight
+    uniform sampler2D qCol;  // and its colour
+    uniform vec4 qGrid;      // grid: half size, step, vertices per side, cells per side
+    uniform vec4 qFine;      // fine mesh: centre x, z, the coarse hole's half size, its own half size
+    vec2 qTx(float i, float j) { return (vec2(i, j) + 0.5) / qGrid.z; }
+    float qH(float i, float j) { return texture2D(qHS, qTx(i, j)).r; }
+    // the triangles (as Terrain.triangleHeight)
+    float qTri(float i, float j, float u, float v) {
+      float a = qH(i, j), b = qH(i + 1.0, j), c = qH(i, j + 1.0), d = qH(i + 1.0, j + 1.0);
+      return u + v <= 1.0 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1.0 - u) + (b - d) * (1.0 - v);
+    }
+    vec4 qCR(float t) { float t2 = t * t, t3 = t2 * t; return vec4(-t + 2.0 * t2 - t3, 2.0 - 5.0 * t2 + 3.0 * t3, t + 4.0 * t2 - 3.0 * t3, t3 - t2) * 0.5; }
+    // height at world (x, z); rim 0..1: how far to turn into the triangles
+    float qHeight(vec2 p, float rim) {
+      vec2 f = (p + qGrid.x) / qGrid.y;
+      vec2 c = clamp(floor(f), vec2(1.0), vec2(qGrid.w - 2.0));
+      float i = c.x, j = c.y, u = f.x - i, v = f.y - j;
+      float tri = qTri(i, j, u, v);
+      vec4 a = qCR(u), b = qCR(v);
+      float h = 0.0;
+      for (int q = 0; q < 4; q++) {
+        float jj = j - 1.0 + float(q);
+        float row = dot(a, vec4(qH(i - 1.0, jj), qH(i, jj), qH(i + 1.0, jj), qH(i + 2.0, jj)));
+        h += (q == 0 ? b.x : q == 1 ? b.y : q == 2 ? b.z : b.w) * row;
+      }
+      float s0 = texture2D(qHS, qTx(i, j)).g, s1 = texture2D(qHS, qTx(i + 1.0, j)).g;
+      float s2 = texture2D(qHS, qTx(i, j + 1.0)).g, s3 = texture2D(qHS, qTx(i + 1.0, j + 1.0)).g;
+      float s = mix(mix(s0, s1, u), mix(s2, s3, u), v) * (1.0 - rim);
+      return mix(tri, h, s);
+    }
+    vec3 qColAt(vec2 p) {
+      vec2 f = clamp((p + qGrid.x) / qGrid.y, vec2(0.0), vec2(qGrid.w - 0.001));
+      vec2 c = floor(f); float u = f.x - c.x, v = f.y - c.y;
+      vec3 a = texture2D(qCol, qTx(c.x, c.y)).rgb, b = texture2D(qCol, qTx(c.x + 1.0, c.y)).rgb;
+      vec3 d = texture2D(qCol, qTx(c.x, c.y + 1.0)).rgb, e = texture2D(qCol, qTx(c.x + 1.0, c.y + 1.0)).rgb;
+      return mix(mix(a, b, u), mix(d, e, u), v);
+    }
+    void qFineGround(vec2 local, out vec3 pos, out vec3 nrm, out vec3 col) {
+      vec2 p = local + qFine.xy;
+      // the rim: the outer third turns into the triangles, all of it by the hole's edge
+      float r = max(abs(local.x), abs(local.y));
+      float rim = smoothstep(qFine.w * 0.6, qFine.z, r);
+      float h = qHeight(p, rim), e = qGrid.y * 0.25;
+      float hx = qHeight(p + vec2(e, 0.0), rim) - qHeight(p - vec2(e, 0.0), rim);
+      float hz = qHeight(p + vec2(0.0, e), rim) - qHeight(p - vec2(0.0, e), rim);
+      pos = vec3(p.x, h, p.y);
+      nrm = normalize(vec3(-hx, 2.0 * e, -hz));
+      col = qColAt(p);
+    }
+  `;
+
+  class FineGround {
+    /** [segs] cells per side, [cell] m each. */
+    constructor(terrain, segs, cell) {
+      const T = terrain, n = T.n;
+      this.T = T; this.segs = segs; this.cell = cell; this.half = segs * cell / 2;
+      // heights and smooth weights; colours (as the coarse mesh's vertices)
+      const hs = new Float32Array(n * n * 4);
+      for (let k = 0; k < n * n; k++) { hs[k * 4] = T.H[k]; hs[k * 4 + 1] = T.S ? T.S[k] : 0; }
+      const tex = (data) => {
+        const t = new THREE.DataTexture(data, n, n, THREE.RGBAFormat, THREE.FloatType);
+        t.magFilter = t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; t.needsUpdate = true;
+        return t;
+      };
+      this.colData = new Float32Array(n * n * 4);
+      this.uniforms = {
+        qHS: { value: tex(hs) },
+        qCol: { value: tex(this.colData) },
+        qGrid: { value: new THREE.Vector4(T.half, T.step, n, T.segs) },
+        // (far away until it follows the drone: no hole)
+        qFine: { value: new THREE.Vector4(1e7, 1e7, this.half - cell * 1.5, this.half) },
+      };
+    }
+
+    /** Colours from the coarse grid's geometry (once it is built). */
+    setColors(color) {
+      const c = color.array, d = this.colData;
+      for (let k = 0; k < c.length / 3; k++) { d[k * 4] = c[k * 3]; d[k * 4 + 1] = c[k * 3 + 1]; d[k * 4 + 2] = c[k * 3 + 2]; }
+      this.uniforms.qCol.value.needsUpdate = true;
+    }
+
+    mesh(material) {
+      const g = new THREE.PlaneGeometry(this.segs * this.cell, this.segs * this.cell, this.segs, this.segs);
+      g.rotateX(-Math.PI / 2);
+      const m = new THREE.Mesh(g, material);
+      m.frustumCulled = false; m.receiveShadow = true;
+      return (this._mesh = m);
+    }
+
+    /** Centre it on p, moved in whole grid cells (the fine vertices then sample the same spots). */
+    follow(p) {
+      const st = this.T.step, f = this.uniforms.qFine.value;
+      const x = Math.round(p.x / st) * st, z = Math.round(p.z / st) * st;
+      f.x = x; f.y = z;
+      // off the detailed grid: none (the far mesh there is drawn as it is)
+      const out = Math.max(Math.abs(x), Math.abs(z)) + this.half > this.T.half - st * 2;
+      if (out) { f.x = f.y = 1e7; }
+      if (this._mesh) this._mesh.visible = !out;
+    }
+  }
+
   // ---------------------------------------------------------------- geometry helpers
   function part(geo, colorHex, matrix) {
     let g = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -449,21 +555,50 @@
 
     // --------------------------------------------------------------- terrain
     *_setupTerrain() {
+      const T = this.terrain, low = this.quality === 'low';
+      // the fine mesh near the drone: the smooth surface heightAt flies on, where the coarse
+      // triangles (4.6-8 m) showed facets; the coarse mesh leaves a hole for it
+      this.fine = new FineGround(T, low ? 64 : this.quality === 'medium' ? 96 : 128, T.step / 4);
+      const mat = this._terrainMaterial(false), fineMat = this._terrainMaterial(true);
+      const [inner, far] = yield* T.buildMeshesSteps(mat);
+      this.scene.add(inner); this.scene.add(far);
+      this.fine.setColors(inner.children[0].geometry.attributes.color);
+      this.scene.add(this.fine.mesh(fineMat));
+    }
+
+    /** The ground's material: the map's colours with close-up detail (soil, grass and rock, with
+     *  a bump); low quality: one sample each, no bump (weak GPUs: TVs, old phones). [fine]: for
+     *  the fine mesh (heights, normals and colours from the grid's textures); else the coarse
+     *  one, with a hole where the fine mesh is. */
+    _terrainMaterial(fine) {
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 });
-      // the ground's close-up detail (soil, grass and rock, with a bump), over the map's colours;
-      // low quality: one sample each, no bump (weak GPUs: TVs, old phones)
       const low = this.quality === 'low', tex = detailTexture(), amt = this.terrain.def.detail ?? 1, rockAmt = this.terrain.def.rockDetail ?? (this.terrain.def.detail ?? 1);
-      mat.defines = Object.assign(mat.defines || {}, low ? { QLOW: '' } : {});
-      mat.customProgramCacheKey = () => 'terrain' + (low ? '-low' : '');
+      const F = this.fine;
+      mat.defines = Object.assign(mat.defines || {}, low ? { QLOW: '' } : {}, fine ? { QFINE: '' } : {});
+      mat.customProgramCacheKey = () => 'terrain' + (low ? '-low' : '') + (fine ? '-fine' : '');
       mat.onBeforeCompile = (sh) => {
         sh.uniforms.tDetail = { value: tex };
         sh.uniforms.qAmt = { value: amt };
         sh.uniforms.qRockAmt = { value: rockAmt };
-        sh.vertexShader = sh.vertexShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;')
-          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(position, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);');
+        Object.assign(sh.uniforms, F.uniforms);
+        let vs = sh.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\n' + (fine ? FINE_GROUND_GLSL : ''));
+        if (fine) {
+          vs = vs
+            .replace('#include <color_vertex>', '#include <color_vertex>\nvec3 qFP, qFN, qFC; qFineGround(position.xz, qFP, qFN, qFC); vColor.rgb = qFC;')
+            .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = qFN;\n#ifdef USE_TANGENT\nvec3 objectTangent = vec3(tangent.xyz);\n#endif')
+            .replace('#include <begin_vertex>', 'vec3 transformed = qFP;');
+        }
+        const start = fine ? 'vec3 transformed = qFP;' : '#include <begin_vertex>';
+        sh.vertexShader = vs
+          .replace(start, start + '\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);');
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\n' + NOISE_GLSL + TERRAIN_DETAIL_GLSL)
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\nuniform vec4 qFine;\n' + NOISE_GLSL + TERRAIN_DETAIL_GLSL)
+          .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+            #ifndef QFINE
+              // (the fine mesh is drawn here)
+              if (max(abs(vWPos.x - qFine.x), abs(vWPos.z - qFine.y)) < qFine.z) discard;
+            #endif`)
           .replace('#include <color_fragment>', `#include <color_fragment>
             float qNear = 0.0, qSteep = 0.0; vec3 qN = vec3(0.0, 1.0, 0.0);
             {
@@ -495,8 +630,7 @@
               if (qNear > 0.001) normal = normalize(mix(normal, normalize((viewMatrix * vec4(qN, 0.0)).xyz), qNear * (1.0 - qSteep)));
             #endif`);
       };
-      const [inner, far] = yield* this.terrain.buildMeshesSteps(mat);
-      this.scene.add(inner); this.scene.add(far);
+      return mat;
     }
 
     // --------------------------------------------------------------- water
@@ -817,6 +951,7 @@
         c.visible = d < NEAR_TREES;
         this._showFar(c, d >= NEAR_TREES && d < maxD, zero); // (only a change costs anything)
       }
+      if (this.fine) this.fine.follow(f);
       for (const o of this.dynamic) o.update(dt, this.time);
     }
 
