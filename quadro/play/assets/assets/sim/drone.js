@@ -123,7 +123,7 @@
       cells: 6, capacity: 2.0, imax: 48, rint: 0.022, iidle: 0.5,
       rateP: [16, 27, 16], rateI: [36, 66, 36],
       angleP: 6.5, crashSpeed: 6.5, camTilt: 20, gimbal: false, vision: true, fovDiag: 150,
-      gpsMaxSpeed: 12, gpsClimbRate: 8, gpsDescentRate: 5, radioRange: 6000,
+      gpsMaxSpeed: 15, gpsClimbRate: 8, gpsDescentRate: 5, radioRange: 6000, // (DJI: N mode 15 m/s, 8 up, 5 down)
       color: 0x2c2f33,
     },
   };
@@ -381,6 +381,8 @@
       const thrOk = this.mode === 'beginner' ? input.throttle < 0.6 : input.throttle < 0.06;
       if (!thrOk) return tr(this.mode === 'beginner' ? 'armThrCenter' : 'armThrLow');
       if (this.soc < 0.03) return tr('armBattery');
+      // DJI firmware refuses a take-off it would have to cut short: below the forced-landing charge
+      if (this.p.djiFirmware && this.soc < (this.p.forceLandSoc ?? TUNING.forceLandSoc)) return tr('armBattery');
       // DJI firmware only starts the motors on the ground (a drone whose motors stopped falls)
       if (this.p.djiFirmware && !this.onGround && (this.agl ?? 0) > 1) return tr('armInAir');
       this.armed = true; this.airmode = false;
@@ -590,8 +592,12 @@
         if (mode === 'failsafe') tvy = -1.2;
         // battery critical: the drone lands itself; the pilot can still steer it (not climb)
         // (drones whose firmware does that: the camera drones and DJI's FPV drones, not a home-built quad)
-        if (this.soc < (p.forceLandSoc ?? TUNING.forceLandSoc) && !this.onGround && p.djiFirmware) {
-          if (!this.forceLand) { this.forceLand = true; if (this.rth) { this.rth = null; } if (this.onEvent) this.onEvent('forceland'); }
+        if (this.soc < (p.forceLandSoc ?? TUNING.forceLandSoc) && !this.onGround && p.djiFirmware && !this.forceLand) {
+          this.forceLand = true; if (this.rth) { this.rth = null; } if (this.onEvent) this.onEvent('forceland');
+        }
+        // (on the ground too: there the up stick took the climb rate back, the drone hopped off the
+        // grass and touched down again for as long as it was held, and never disarmed)
+        if (this.forceLand && p.djiFirmware) {
           tvy = Math.min(tvy, -1.5);
           this.altHoldActive = false;
         }
@@ -609,7 +615,7 @@
           // (up to 3 g: the integrator carries the weight the controller doesn't know of, a payload;
           // it stops where the motors saturate, so a drone that can't lift it doesn't wind up)
           this.altI = clamp(this.altI + evy * dt * 1.5, -5, 3 * G);
-        } else { this.velI.multiplyScalar(0.98); this.altI = Math.min(this.altI, 0); }
+        } else { this.velI.multiplyScalar(perStep(0.98, dt)); this.altI = Math.min(this.altI, 0); }
         let ax = evx * (p.velP || TUNING.gpsVelP) + this.velI.x + ffx, az = evz * (p.velP || TUNING.gpsVelP) + this.velI.z + ffz;
         // manoeuvring stays at the gentle GPS tilt limit, but never below the tilt the wind needs
         // (the drag of the wind on a drone holding still, as a real one estimates it) plus a margin
@@ -689,7 +695,7 @@
       const pidScale = this.airmode && !(this.onGround && thr < 0.18) ? 1 : clamp(thr / 0.18, 0, 1);
       // on the ground (a slope, a roof) the attitude error can't be corrected: integrating it would
       // wind the I-term up and tip the drone on take-off, so it waits until the drone is flying
-      if (!this.airmode || this.onGround) this.iTerm.multiplyScalar(0.9);
+      if (!this.airmode || this.onGround) this.iTerm.multiplyScalar(perStep(0.9, dt));
       else {
         // I-term relax (as in Betaflight): while the setpoint is changing fast (stick flicks) the
         // error is expected and transient, so don't integrate it - otherwise the I-term winds up
@@ -1070,7 +1076,7 @@
       const mx = w.x + (Tb.x - g0.x) / I[0] * h, my = w.y + (Tb.y - g0.y) / I[1] * h, mz = w.z + (Tb.z - g0.z) / I[2] * h;
       const g = gyroTerm(I, mx, my, mz, this._g);
       w.x += (Tb.x - g.x) / I[0] * dt; w.y += (Tb.y - g.y) / I[1] * dt; w.z += (Tb.z - g.z) / I[2] * dt;
-      if (this.onGround && !this.armed) w.multiplyScalar(0.97);
+      if (this.onGround && !this.armed) w.multiplyScalar(perStep(0.97, dt));
       const dq = this._q.set(w.x * dt * 0.5, w.y * dt * 0.5, w.z * dt * 0.5, 1);
       this.q.multiply(dq).normalize();
 
@@ -1090,6 +1096,9 @@
     }
   }
   Drone.STEP = 0.002; // the physics step (500 Hz)
+  /** A bleed-off of k per 2 ms step, for a step of dt: the same per second whatever the frame rate
+   *  (a frame's steps are dt / ceil(dt / STEP), 1-2 ms; a flat k per step decayed up to 2x faster). */
+  function perStep(k, dt) { return Math.pow(k, dt / Drone.STEP); }
   Drone.MAX_DT = 0.25; // the longest a single step() call advances (125 physics steps)
   // contact points: [x factor, y offset, z factor, isTop]
   Drone.CONTACTS = [[1, -0.035, 1, 0], [1, -0.035, -1, 0], [-1, -0.035, 1, 0], [-1, -0.035, -1, 0], [0, -0.04, 0, 0], [0, 0.05, 0, 1]];
