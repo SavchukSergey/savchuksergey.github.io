@@ -8,6 +8,8 @@
   // the player's language (i18n.js), looked up when a text is made: the language is set at 'load'
   const tr = (key, params) => window.QI18n.t(key, params);
   const trn = (key, n, params) => window.QI18n.plural(key, n, params);
+  // a prompt that says Space: with a controller flying, its arm button instead (key + 'Pad')
+  const trArm = (key) => (window.QI18n.armButton ? tr(key + 'Pad', { button: window.QI18n.armButton }) : tr(key));
 
   /** Standing on the ground, not sliding, within r of (x, z): the home pad by default. */
   function settledAt(d, x = d.home.x, z = d.home.z, r = PAD_R) {
@@ -145,7 +147,7 @@
     reset() { super.reset(); this.acc = 0; }
     update(dt, d) {
       if (this.done) return { text: tr('hoverDone'), progress: 1 };
-      if (!d.armed) return { text: tr('hoverArm'), progress: this.acc / 10 };
+      if (!d.armed) return { text: trArm('hoverArm'), progress: this.acc / 10 };
       const hd = Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z);
       const inBand = d.agl > 2 && d.agl < 5 && hd < 6;
       if (inBand) this.acc += dt;
@@ -644,7 +646,7 @@
         const agl = d.agl ?? (d.pos.y - d.home.y);
         if (d.armed && !d.onGround && agl > MotorDrill.ALT) this.holdT += dt; else this.holdT = 0;
         if (this.holdT < MotorDrill.WAIT) {
-          return { text: agl > MotorDrill.ALT ? tr('motorHover') :
+          return { text: agl > MotorDrill.ALT ? trArm('motorHover') :
             tr('motorClimb', { alt: MotorDrill.ALT, d: Math.max(0, agl).toFixed(0) }), progress: 0.2 };
         }
         this.failT = 0; d.failure('motor', 0);

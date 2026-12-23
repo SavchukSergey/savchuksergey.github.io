@@ -40,6 +40,9 @@
   } catch (e) { /* no location (tests) */ }
   window.QI18n = {
     t, plural, form,
+    /** The controller's arm button as its face shows it ('A', '✕'), while one flies; null:
+     *  the keyboard / the screen (the app sends 'armKey'). Prompts that say Space name it. */
+    armButton: null,
     get lang() { return lang; },
     setLang(l) { lang = known(l) ? l : 'en'; },
     add(l, table) { Object.assign(tables[l], table); },
@@ -135,6 +138,7 @@ QI18n.add('en', {
   crashed: 'Crashed! Press Reset to try again.',
   hoverDone: 'Great hover! Now land gently on the pad.',
   hoverArm: 'Press the green power button top left (or Space), then raise the throttle to take off',
+  hoverArmPad: 'Press {button} to arm, then raise the throttle to take off',
   hoverComplete: 'Hover complete!',
   hoverHold: 'Hold it steady inside the blue band…',
   hoverClimb: 'Climb into the blue band (2–5 m)',
@@ -210,6 +214,7 @@ QI18n.add('en', {
   linkControl: 'You have control: land on the H pad ({d} m)',
   linkDone: 'Kept calm through the signal loss, took over and landed',
   motorHover: 'Hover here… when something goes wrong, DISARM at once (Space or the red power button)',
+  motorHoverPad: 'Hover here… when something goes wrong, DISARM at once ({button})',
   motorClimb: 'Climb above {alt} m and hover ({d} m)',
   motorDone: 'Disarmed {t} s after the motor failure',
   motorSlow: 'Too slow: disarm as soon as a motor fails. Press Reset to try again.',
@@ -344,6 +349,7 @@ QI18n.add('ru', {
   crashed: 'Авария! Нажмите «Заново», чтобы попробовать ещё раз.',
   hoverDone: 'Отличное зависание! Теперь мягко сядьте на площадку.',
   hoverArm: 'Нажмите зелёную кнопку питания слева вверху (или Пробел), затем добавьте газ для взлёта',
+  hoverArmPad: 'Нажмите {button}, чтобы запустить моторы, затем добавьте газ для взлёта',
   hoverComplete: 'Зависание выполнено!',
   hoverHold: 'Держите дрон ровно внутри синей зоны…',
   hoverClimb: 'Поднимитесь в синюю зону (2–5 м)',
@@ -419,6 +425,7 @@ QI18n.add('ru', {
   linkControl: 'Управление у вас: сядьте на площадку H ({d} м)',
   linkDone: 'Спокойно пережили потерю сигнала, взяли управление и сели',
   motorHover: 'Зависните здесь… если что-то пойдёт не так, сразу остановите моторы (Пробел или красная кнопка питания)',
+  motorHoverPad: 'Зависните здесь… если что-то пойдёт не так, сразу остановите моторы ({button})',
   motorClimb: 'Поднимитесь выше {alt} м и зависните ({d} м)',
   motorDone: 'Моторы остановлены через {t} с после отказа',
   motorSlow: 'Слишком медленно: останавливайте моторы сразу при отказе. Нажмите «Заново», чтобы попробовать ещё раз.',
@@ -555,6 +562,7 @@ QI18n.add('uk', {
   crashed: 'Аварія! Натисніть «Заново», щоб спробувати ще раз.',
   hoverDone: 'Чудове зависання! Тепер м’яко сядьте на майданчик.',
   hoverArm: 'Натисніть зелену кнопку живлення зліва вгорі (або Пробіл), потім додайте газу, щоб злетіти',
+  hoverArmPad: 'Натисніть {button}, щоб запустити мотори, потім додайте газу, щоб злетіти',
   hoverComplete: 'Зависання виконано!',
   hoverHold: 'Тримайте дрон рівно всередині синьої зони…',
   hoverClimb: 'Підніміться в синю зону (2–5 м)',
@@ -630,6 +638,7 @@ QI18n.add('uk', {
   linkControl: 'Керування у вас: сядьте на майданчик H ({d} м)',
   linkDone: 'Спокійно пережили втрату сигналу, перехопили керування й сіли',
   motorHover: 'Зависніть тут… якщо щось піде не так, одразу зупиніть мотори (Пробіл або червона кнопка живлення)',
+  motorHoverPad: 'Зависніть тут… якщо щось піде не так, одразу зупиніть мотори ({button})',
   motorClimb: 'Підніміться вище {alt} м і зависніть ({d} м)',
   motorDone: 'Мотори зупинено через {t} с після відмови',
   motorSlow: 'Надто повільно: зупиняйте мотори, щойно мотор відмовив. Натисніть «Заново», щоб спробувати ще раз.',

@@ -198,6 +198,7 @@
       case 'pause': state.paused = !!m.v; if (state.paused) audio.silence(); break;
       case 'render': state.hidden = !m.v; if (state.hidden) audio.silence(); break;
       case 'sound': audio.setEnabled(!!m.v); break;
+      case 'armKey': window.QI18n.armButton = typeof m.v === 'string' && m.v ? m.v.slice(0, 12) : null; break;
       case 'replay': replayCommand(m); break;
     }
   }
