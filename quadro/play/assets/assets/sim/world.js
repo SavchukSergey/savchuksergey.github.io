@@ -192,14 +192,22 @@
       vec2 wc = floor(qGC.xy / qGC.z) + aCell - qGC.w;
       vec3 r = qHash3(wc);
       vec2 p = (wc + 0.1 + 0.8 * r.xy) * qGC.z;
-      float h = qHeight(p, 0.0);
-      vec3 g = qColAt(p);
-      float green = g.g / (g.r + g.g + g.b + 1e-4);
+      // the cheap reasons for no tuft first (outside the circle, between the patches, not grassy,
+      // not natural ground): most cells end there, before the 24 texture reads of the height.
+      // A tuft with no size is one point, a triangle of no area the GPU drops.
+      pos = vec3(p.x, -1e4, p.y); col = vec3(0.0);
       float d = length(p - qGC.xy) / (qGC.w * qGC.z);
-      float patches = smoothstep(0.25, 0.55, qnoise(p * 0.11) * 0.7 + r.z * 0.3);
-      float size = smoothstep(0.42, 0.46, green) * smoothstep(0.3, 0.6, qNatural(p)) * step(qBreeze.w + 0.3, h)
-                 * (1.0 - smoothstep(0.7, 1.0, d)) * patches * (0.7 + 0.6 * r.z)
-                 * smoothstep(0.6, 2.0, length(vec3(p.x, h, p.y) - cameraPosition)); // (none filling the lens)
+      float size = (1.0 - smoothstep(0.7, 1.0, d)) * smoothstep(0.25, 0.55, qnoise(p * 0.11) * 0.7 + r.z * 0.3);
+      if (size <= 0.0) return;
+      vec3 g = qColAt(p);
+      size *= smoothstep(0.42, 0.46, g.g / (g.r + g.g + g.b + 1e-4));
+      if (size <= 0.0) return;
+      size *= smoothstep(0.3, 0.6, qNatural(p));
+      if (size <= 0.0) return;
+      float h = qHeight(p, 0.0);
+      size *= step(qBreeze.w + 0.3, h) * (0.7 + 0.6 * r.z)
+            * smoothstep(0.6, 2.0, length(vec3(p.x, h, p.y) - cameraPosition)); // (none filling the lens)
+      if (size <= 0.0) return;
       float a = r.x * 6.2832, ca = cos(a), sa = sin(a);
       vec3 l = position * size;
       l.xz = mat2(ca, -sa, sa, ca) * l.xz;
@@ -539,6 +547,10 @@
       this.scene = scene;
       this.opts = opts;
       this.quality = opts.quality || 'high';
+      // the fine ground and the grass read the terrain from float textures in the vertex shader:
+      // a GPU that can't (WebGL1 without float textures or vertex texture units) draws only the
+      // coarse triangles, with no hole cut for a fine mesh that would never appear
+      this.vertexTextures = opts.vertexTextures !== false;
       this.time = 0;
       this.colliders = [];  // boxes {min:Vector3,max:Vector3}
       this.colliderGroups = []; // {min, max, list}: boxes of one cluster (structures.js), tested only near it
@@ -721,10 +733,12 @@
       const T = this.terrain, low = this.quality === 'low';
       // the fine mesh near the drone: the smooth surface heightAt flies on, where the coarse
       // triangles (4.6-8 m) showed facets; the coarse mesh leaves a hole for it
-      this.fine = new FineGround(T, low ? 64 : this.quality === 'medium' ? 96 : 128, T.step / 4);
-      const mat = this._terrainMaterial(false), fineMat = this._terrainMaterial(true);
+      this.fine = this.vertexTextures ? new FineGround(T, low ? 64 : this.quality === 'medium' ? 96 : 128, T.step / 4) : null;
+      const mat = this._terrainMaterial(false);
       const [inner, far] = yield* T.buildMeshesSteps(mat);
       this.scene.add(inner); this.scene.add(far);
+      if (!this.fine) return;
+      const fineMat = this._terrainMaterial(true);
       this.fine.setColors(inner.children[0].geometry.attributes.color);
       this.scene.add(this.fine.mesh(fineMat));
       // grass tufts around the drone (not on low quality: weak GPUs)
@@ -767,7 +781,8 @@
         sh.uniforms.tDetail = { value: tex };
         sh.uniforms.qAmt = { value: amt };
         sh.uniforms.qRockAmt = { value: rockAmt };
-        Object.assign(sh.uniforms, F.uniforms);
+        // (no fine mesh: a hole of no size)
+        Object.assign(sh.uniforms, F ? F.uniforms : { qFine: { value: new THREE.Vector4(0, 0, -1, 0) } });
         let vs = sh.vertexShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\n' + (fine ? FINE_GROUND_GLSL : ''));
         if (fine) {

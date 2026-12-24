@@ -63,7 +63,7 @@
       this.faults.forEach((f, k) => {
         if (this.struck[k]) {
           // (a replay seeking back clears the drone's failures and restores this: struck again, quietly)
-          if (!d.fail[f.kind]) d.fail[f.kind] = f.v;
+          if (d.fail[f.kind] !== f.v) d.fail[f.kind] = f.v; // (a motor's 'none' is -1, not falsy)
         } else if (d.armed && !d.onGround && !this.done && Math.hypot(d.pos.x - d.home.x, d.pos.z - d.home.z) >= f.at) {
           this.struck[k] = true;
           d.failure(f.kind, f.v);

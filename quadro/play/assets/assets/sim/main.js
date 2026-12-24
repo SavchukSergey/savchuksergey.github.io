@@ -26,15 +26,17 @@
   // and at most 5 different ones a second, so the app is not flooded - but a different, real
   // error (a failed load right after a context loss) still gets through.
   let lastErr = '', lastErrT = -1e9, burstT = -1e9, burst = 0;
-  function reportError(msg) {
+  /** Tells the app; [warn]: the flight goes on (an unknown id fell back to the default, a stray
+   *  script error), so a loading screen keeps loading instead of showing the error screen. */
+  function reportError(msg, warn) {
     const now = Date.now();
     if (msg === lastErr && now - lastErrT < 10000) return;
     if (now - burstT > 1000) { burstT = now; burst = 0; }
     if (++burst > 5) return;
     lastErr = msg; lastErrT = now;
-    send({ t: 'error', msg });
+    send(warn ? { t: 'error', msg, warn: true } : { t: 'error', msg });
   }
-  window.onerror = (m, src, line) => reportError(String(m) + ' @' + line);
+  window.onerror = (m, src, line) => reportError(String(m) + ' @' + line, true);
 
   // ------------------------------------------------------------------ renderer
   // Created by load(), once the graphics quality is known.
@@ -121,7 +123,8 @@
   };
   window.__sim = state; // debugging handle
   const audio = new window.QAudio.SimAudio();
-  window.addEventListener('pagehide', () => audio.dispose());
+  // (a page kept in the back/forward cache comes back: only quiet then, the next frame wakes it)
+  window.addEventListener('pagehide', (e) => { if (e && e.persisted) audio.silence(); else audio.dispose(); });
   // a hidden tab or a backgrounded app: no sound, and the audio thread asleep (it wakes with the next frame)
   document.addEventListener('visibilitychange', () => { if (document.hidden) audio.silence(); });
   resize();
@@ -394,6 +397,7 @@
   const eventMsg = (e) => (EVENT_MSG.includes(e) ? window.QI18n.t('event_' + e) : '');
 
   function load(m) {
+    if (state.disposed) return; // (a load after dispose would make a WebGL context nothing frees)
     // One world per page: a duplicate 'load' would build a second scene and leak the first.
     if (state.loading || state.loaded) { console.warn('sim: ignoring duplicate load'); return; }
     // after a failed load the page is spent (its renderer may hold a context): the app starts a new one
@@ -404,7 +408,7 @@
     state.quality = ['low', 'medium', 'high'].includes(m.quality) ? m.quality : 'high';
     const mapId = typeof m.map === 'string' && Object.prototype.hasOwnProperty.call(window.QTerrain.MAPS, m.map) ? m.map : 'hills';
     // an id this simulator doesn't know (a page older than the app): flown on the default, but said
-    if (m.map !== undefined && mapId !== m.map) reportError(window.QI18n.t('unknownId', { id: String(m.map) }));
+    if (m.map !== undefined && mapId !== m.map) reportError(window.QI18n.t('unknownId', { id: String(m.map) }), true);
     state.cfg = sanitizeCfg(m.cfg);
     // (practice options are for free flight: a lesson's battery and range are part of it)
     if ((m.lesson || 'free') !== 'free') { delete state.cfg.endlessBattery; delete state.cfg.endlessSignal; }
@@ -445,9 +449,11 @@
         const scene = new THREE.Scene();
         const time = Object.prototype.hasOwnProperty.call(QWorld.TIMES, m.time) ? m.time : 'noon';
         const weather = Object.prototype.hasOwnProperty.call(QWorld.WEATHERS, m.weather) ? m.weather : 'clear';
-        const world = new World(scene, { map: mapId, quality: state.quality, time, weather });
+        const caps = renderer.capabilities;
+        const vertexTextures = caps.maxVertexTextures >= 2 && (caps.isWebGL2 || renderer.extensions.has('OES_texture_float'));
+        const world = new World(scene, { map: mapId, quality: state.quality, time, weather, vertexTextures });
         const lesson = createLesson(m.lesson || 'free');
-        if (m.lesson && lesson.id !== m.lesson) reportError(window.QI18n.t('unknownId', { id: String(m.lesson) }));
+        if (m.lesson && lesson.id !== m.lesson) reportError(window.QI18n.t('unknownId', { id: String(m.lesson) }), true);
         // the world steps take ~70 % of the load, shaders and the minimap the rest
         const steps = world.buildSteps(lesson);
         const total = steps.reduce((a, st) => a + st.weight, 0);

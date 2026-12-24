@@ -161,12 +161,15 @@
     itermRelaxRate: 40 * DEG,     // setpoint high-pass (rad/s) above which I-term accumulation stops
     itermErrLimit: 120 * DEG,     // rate error (rad/s) above which I stops integrating (P handles transients)
     topContactReach: 0.3,         // a contact point this far (m) below a box top is resting on it
+    topArrive: 0.02,              // ... if it was no further below it the step before (m), or rested on it
     rateFF: 0.5,                  // rate loop setpoint feed-forward (Betaflight 'FF'): the setpoint's
                                   // angular acceleration is commanded directly, P only trims the rest
     flapAccel: 0.1,              // blade flapping: rad/s^2 of nose-up per m/s of edgewise airflow at hover thrust
     gustAccel: 0.5,               // turbulence rocks the drone: rad/s^2 per m/s of gust strength
     canopySnagSpeed: 0.6,         // coming down onto a tree's canopy faster than this (m/s) catches the props: a crash
     obstacleCrashSpeed: 2.2,      // side impacts with trees / walls / gates faster than this (m/s) break the drone (a preset's obstacleCrash overrides it)
+    maxContactDepth: 0.15,        // a contact deeper than this (m) is pushed out, not sprung (a hard dive goes 9 cm)
+    maxSpin: 250,                 // rad/s: the body rate is held below this
     steepFaceNy: 0.7,             // terrain steeper than this (normal y; ~45 deg) is hit like a wall
     contactStiffness: 900,        // ground spring (N/m) for a 0.65 kg drone; scaled with mass
     contactDamping: 18,           // ground damper (N s/m) for a 0.65 kg drone; scaled with mass
@@ -341,6 +344,9 @@
       this.flightTime = 0; this.onGround = true; this.groundTimer = 0;
       // static friction: per ground contact, the world point where it stuck (null = not touching)
       this._anchor = Drone.CONTACTS.map(() => null);
+      // per contact: its height last step, and whether it rested on a box top (see the contacts)
+      this._lastY = new Float64Array(Drone.CONTACTS.length).fill(NaN);
+      this._onTop = new Uint8Array(Drone.CONTACTS.length);
       this.maxImpact = 0;
       this.rssi = 1; this.failsafe = false;
       this.thrBase = 0;
@@ -962,6 +968,7 @@
       let impact = 0, impactOn = 'ground', faceHit = 0, roofDamp = 0;
       const pts = Drone.CONTACTS, tops = world.solidTopAt ? world : null;
       const n = this._n;
+      let sunk = 0; // the deepest contact past TUNING.maxContactDepth: pushed out, not sprung
       for (let k = 0; k < pts.length; k++) {
         const c = pts[k];
         const rw = this._r.set(c[0] * p.arm * 1.15, c[1], c[2] * p.arm * 1.15).applyQuaternion(this.q);
@@ -969,9 +976,22 @@
         // the ground here: terrain, or the top of a building / box the point is resting on, which
         // then supports the drone like the ground (torque, friction, flip checks), not just its centre
         let gh = terrain.heightAt(px, pz), on = 'ground';
-        if (tops) { const st = tops.solidTopAt(px, py, pz, TUNING.topContactReach); if (st > gh) { gh = st; on = 'roof'; } }
+        // a box top holds a point that came down onto it (above it last step) or rests there; one
+        // arriving from the side, below the top, hits the wall instead: as if on the top, its
+        // spring fired at full depth and flung the drone up off the edge
+        const was = this._lastY[k];
+        this._lastY[k] = py;
+        if (tops) {
+          const st = tops.solidTopAt(px, py, pz, TUNING.topContactReach);
+          if (st > gh && (this._onTop[k] || !(was < st - TUNING.topArrive))) { gh = st; on = 'roof'; }
+        }
+        this._onTop[k] = 0;
         const depth = gh - py;
         if (depth <= 0) { this._anchor[k] = null; continue; }
+        if (on === 'roof') this._onTop[k] = 1;
+        // deeper than any landing goes (a jump in a surface, a teleport): out by position, as the
+        // obstacles push; a spring that deep would fire the drone off at hundreds of m/s
+        if (depth > TUNING.maxContactDepth) { sunk = Math.max(sunk, depth); this._anchor[k] = null; continue; }
         this.onGround = true;
         if (on === 'roof') n.set(0, 1, 0); else terrain.normalAt(px, pz, n);
         // point velocity = v + w_world x r
@@ -1011,7 +1031,10 @@
         const fx = n.x * fn + ftx, fy = n.y * fn + fty, fz = n.z * fn + ftz;
         Fw.x += fx; Fw.y += fy; Fw.z += fz;
         Tw.x += rw.y * fz - rw.z * fy; Tw.y += rw.z * fx - rw.x * fz; Tw.z += rw.x * fy - rw.y * fx;
-        if (c[3] && rsum > 0.6 && this.armed) this.crashAs('crashFlipped');
+        // the top on the ground: props down, a flip. On a steep face (the drone on its side
+        // against a cliff) it is a wall bump instead, survived when slow (faceHit above), as on
+        // a building's wall
+        if (c[3] && rsum > 0.6 && this.armed && !(on === 'ground' && n.y < TUNING.steepFaceNy)) this.crashAs('crashFlipped');
       }
       // a cliff or steep slope stops the drone like a wall, not like a (belly) landing
       if (faceHit > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crashAs('crashSlope', { v: faceHit.toFixed(1) });
@@ -1066,6 +1089,8 @@
         this.pos.x += hit.nx * hit.depth; this.pos.y += hit.ny * hit.depth; this.pos.z += hit.nz * hit.depth;
       }
 
+      if (sunk > 0) { this.pos.y += sunk; if (this.vel.y < 0) this.vel.y = 0; }
+
       // ---- integrate translational
       this.vel.addScaledVector(Fw, dt / mass);
       this.pos.addScaledVector(this.vel, dt);
@@ -1081,6 +1106,10 @@
       const g = gyroTerm(I, mx, my, mz, this._g);
       w.x += (Tb.x - g.x) / I[0] * dt; w.y += (Tb.y - g.y) / I[1] * dt; w.z += (Tb.z - g.z) / I[2] * dt;
       if (this.onGround && !this.armed) w.multiplyScalar(perStep(0.97, dt));
+      // (no real quad spins faster: a motor-out yaw spin peaks near 160 rad/s; past this a single
+      // step's rotation is too large for the gyroscopic midpoint step, which then diverges)
+      const wl = w.length();
+      if (wl > TUNING.maxSpin) w.multiplyScalar(TUNING.maxSpin / wl);
       const dq = this._q.set(w.x * dt * 0.5, w.y * dt * 0.5, w.z * dt * 0.5, 1);
       this.q.multiply(dq).normalize();
 
@@ -1092,6 +1121,24 @@
 
       if (this.armed && !this.onGround) this.flightTime += dt;
       this.agl = agl;
+      this._keepGood();
+    }
+
+    /** The last finite state, kept each step: should anything still turn the state into NaN or
+     *  Infinity (which no later step undoes), the drone goes back to it, crashed, instead of
+     *  vanishing for good. */
+    _keepGood() {
+      const P = this.pos, V = this.vel, W = this.w, R = this.q;
+      if (Number.isFinite(P.x + P.y + P.z + V.x + V.y + V.z + W.x + W.y + W.z + R.x + R.y + R.z + R.w)) {
+        const g = this._good || (this._good = { pos: new V3(), q: new Q(), v: 0 });
+        g.pos.copy(P); g.q.copy(R); g.v = V.length();
+        return;
+      }
+      const g = this._good;
+      if (g) { P.copy(g.pos); R.copy(g.q); } else { P.set(this.home.x, this.home.y, this.home.z); R.set(0, 0, 0, 1); }
+      V.set(0, 0, 0); W.set(0, 0, 0);
+      this.motorCmd.fill(0);
+      this.crashAs('crashSlope', { v: g ? g.v.toFixed(1) : '0' });
     }
 
     get heading() {

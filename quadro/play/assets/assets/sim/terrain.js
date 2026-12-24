@@ -549,6 +549,9 @@
   const FLATTEN_DRY_MARGIN = 1.0;
   const FAR_SIZE = 14000, FAR_SEGS = 175;
   const Erosion = { LIMIT: 10 };
+  /** The grid's outer band (vertices) that eases into the far mesh. */
+  const Seam = { BAND: 24 };
+
   const Smooth = { BEND0: 0.4, BEND1: 1.5 }; // (m: second difference over one cell) curve full..none
 
   /** `count` drops of rain over the grid H (n x n vertices, `step` m apart): see Terrain._erodeSteps.
@@ -605,7 +608,13 @@
       this.N = new Noise(this.def.seed);
       this.size = 2400;
       this.half = this.size / 2;
-      this.segs = quality === 'low' ? 300 : quality === 'medium' ? 420 : 520;
+      // The land is the same on every quality (heightAt, the erosion, where a course's rings
+      // stand: a lesson checked on one is right on all; the grids differed by up to 31 m).
+      // Low draws it coarser only: every 2nd vertex (the detailed ground near the drone, and
+      // the physics, still use them all). 420: the apps' default (medium), as it was; 520 for
+      // all took low's load from 1.8 to 5 s (the noise), for detail the near ground draws anyway.
+      this.segs = 420;
+      this.meshStride = quality === 'low' ? 2 : 1;
       this.water = this.def.water;
       const N = this.N;
       this.rivers = (this.def.rivers || []).map((r, i) => new River(N, r, this.water, i + 1));
@@ -707,7 +716,35 @@
       }
       this.H = H; this.n = n;
       yield* this._erodeSteps();
+      yield* this._meetFar();
       this._smoothWeights();
+    }
+
+    /** The grid's outer band eased into the far mesh's surface, so the grid ends exactly on it:
+     *  the far mesh (80 m triangles) misses the detail, and the ground stepped by up to 130 m at
+     *  the seam, which a drone crossing it hit as a wall of terrain (and its contacts as a spring
+     *  130 m deep). Erosion leaves this band alone (Terrain.M fades out over it). The rivers keep
+   *  their channels through it, to the seam. */
+    *_meetFar() {
+      const n = this.n, H = this.H, step = this.step, W = Seam.BAND, last = n - 1;
+      for (let j = 0; j < n; j++) {
+        const dj = Math.min(j, last - j), z = -this.half + j * step;
+        for (let i = 0; i < n; i++) {
+          const d = Math.min(i, last - i, dj);
+          if (d >= W) { if (dj >= W) i = Math.max(i, last - W); continue; }
+          const x = -this.half + i * step, k = j * n + i, t = smoothstep(0, W, d);
+          // (the far mesh's 80 m triangles lose the rivers: their channels carved into it again)
+          let far = this._farHeight(x, z);
+          // (and not below their banks: the coarse triangles sag towards a channel sampled at a vertex)
+          for (let r = 0; r < this.rivers.length; r++) {
+            const rv = this.rivers[r], q = rv.lowerBound(x, z) < rv.w + rv.bank + rv.plain * 1.5 ? rv.near(x, z) : null;
+            if (q) far = Math.max(far, q.sl + rv.lift * (1 - smoothstep(rv.w + rv.bank + rv.plain * 0.5, rv.w + rv.bank + rv.plain * 1.5, q.d)));
+            far = rv.carve(far, x, z);
+          }
+          H[k] = far + (H[k] - far) * t;
+        }
+        if (j % 32 === 31) yield;
+      }
     }
 
     /** this.S (0..1 per vertex): how far heightAt (and the fine mesh) follow a smooth curve
@@ -770,7 +807,15 @@
       const fx = (x + this.half) / this.step, fz = (z + this.half) / this.step;
       const i = Math.floor(fx), j = Math.floor(fz);
       if (i < 0 || j < 0 || i >= this.segs || j >= this.segs) return this._farHeight(x, z);
-      if (i < 1 || j < 1 || i >= this.segs - 1 || j >= this.segs - 1) return this.triangleHeight(x, z);
+      if (i < 1 || j < 1 || i >= this.segs - 1 || j >= this.segs - 1) {
+        // the outermost cell eases into the far mesh's surface (the grid's vertices are on it
+        // there, but its 80 m triangles bend between them): no step at the seam
+        const e = Math.min(fx, fz, this.segs - fx, this.segs - fz);
+        const tri = this.triangleHeight(x, z);
+        if (e >= 1) return tri;
+        const far = this._farHeight(x, z);
+        return far + (tri - far) * e;
+      }
       const u = fx - i, v = fz - j, n = this.n, H = this.H;
       const u2 = u * u, u3 = u2 * u, v2 = v * v, v3 = v2 * v;
       const a0 = (-u + 2 * u2 - u3) / 2, a1 = (2 - 5 * u2 + 3 * u3) / 2, a2 = (u + 4 * u2 - 3 * u3) / 2, a3 = (u3 - u2) / 2;
@@ -890,9 +935,14 @@
 
     /** buildMeshes in slices (a generator returning [tiles, far mesh]). */
     *buildMeshesSteps(material) {
-      const n = this.n, H = this.H;
-      const inner = yield* this._buildGrid(this.size, this.segs, (i, j) => H[j * n + i], null, 0, true, this.E);
-      const tiles = this._tiles(inner, material);
+      const n = this.n, H = this.H, st = this.meshStride, segs = this.segs / st, m = segs + 1;
+      let E = this.E;
+      if (E && st > 1) {
+        E = new Float32Array(m * m);
+        for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) E[j * m + i] = this.E[j * st * n + i * st];
+      }
+      const inner = yield* this._buildGrid(this.size, segs, (i, j) => H[j * st * n + i * st], null, 0, true, E);
+      const tiles = this._tiles(inner, material, segs);
       const farSize = FAR_SIZE, farSegs = FAR_SEGS;
       const lim = this.half - 1;
       const far = yield* this._buildGrid(farSize, farSegs,
@@ -905,8 +955,8 @@
     // The detailed grid as TILES x TILES meshes sharing its vertex buffers (uploaded once), each
     // with its own index range and bounding sphere, so three.js skips the tiles outside the view:
     // drawn as one mesh, the whole grid (180k-350k triangles) went to the GPU every frame.
-    _tiles(grid, material) {
-      const TILES = 8, segs = this.segs, n = segs + 1;
+    _tiles(grid, material, segs = this.segs) {
+      const TILES = 8, n = segs + 1;
       const pos = grid.attributes.position.array;
       const group = new THREE.Group();
       for (let tj = 0; tj < TILES; tj++) {
