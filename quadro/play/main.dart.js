@@ -109821,7 +109821,7 @@ r=s.d
 if(r!=null)r.src="about:blank"
 s.aQ()},
 aCP(a){var s=$.uH
-a.src=s.r0("assets/sim/index.html")+"?v=8be3bd2f&lang="+$.c().a
+a.src=s.r0("assets/sim/index.html")+"?v=3509bb1f&lang="+$.c().a
 a.style.border="none"
 a.style.width="100%"
 a.style.height="100%"

@@ -540,6 +540,8 @@
           await sliced(st.run());
           done += st.weight;
         }
+        if (world.fine && !fineGroundWorks(world)) world.dropFineGround();
+        perf.ground = world.fine ? 'fine' : 'coarse';
         lesson.build(world);
         const drone = new Drone(world, state.cfg);
         drone.onCrash = (reason) => send({ t: 'event', e: 'crash', msg: reason });
@@ -701,6 +703,60 @@
     }
   }
 
+  /** Whether the GPU draws the fine ground right: its own vertex shader code (FINE_GROUND_GLSL,
+   *  float textures of the terrain grid read in a vertex shader, as the grass does too) run at a
+   *  few vertices and points, checked against the CPU's grid and heightAt. Some mobile GPUs
+   *  claim float vertex textures (WebGL2) and read zeros: the fine ground then lay black at
+   *  height 0 under the coarse mesh's hole for it, a black square following the drone. Draws one
+   *  triangle into a tiny target that is lit only if every check holds, and reads it back. */
+  function fineGroundWorks(world) {
+    if (typeof renderer.readRenderTargetPixels !== 'function' || !THREE.WebGLRenderTarget) return true;
+    const pr = world.fineProbe();
+    const f = (v) => { const s = Number(v).toPrecision(9); return /[.e]/.test(s) ? s : s + '.0'; };
+    const tol = (h) => f(0.05 + 1e-4 * Math.abs(h));
+    const checks = [
+      ...pr.vtx.map((q) => `ok *= step(abs(qH(${f(q.i)}, ${f(q.j)}) - ${f(q.h)}), ${tol(q.h)});
+          ok *= step(length(texture2D(qCol, qTx(${f(q.i)}, ${f(q.j)})).rgb - vec3(${q.c.map(f).join(', ')})), 0.01);`),
+      ...pr.pts.map((q) => `ok *= step(abs(qHeight(vec2(${f(q.x)}, ${f(q.z)}), 0.0) - ${f(q.h)}), ${tol(q.h)});`),
+    ].join('\n          ');
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: pr.uniforms, // (the fine ground's own: shared, not disposed here)
+      vertexShader: `${pr.glsl}
+        varying float vOk;
+        void main() {
+          float ok = 1.0;
+          ${checks}
+          vOk = ok;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }`,
+      fragmentShader: 'varying float vOk; void main() { gl_FragColor = vec4(vOk, 0.0, 0.0, 1.0); }',
+      depthTest: false, depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(g, mat); mesh.frustumCulled = false;
+    const scene = new THREE.Scene(); scene.add(mesh);
+    const rt = new THREE.WebGLRenderTarget(4, 4);
+    const prevTarget = renderer.getRenderTarget(), prevColor = new THREE.Color(), prevAlpha = renderer.getClearAlpha();
+    renderer.getClearColor(prevColor);
+    const px = new Uint8Array(4 * 4 * 4);
+    let ok = false;
+    try {
+      renderer.setRenderTarget(rt);
+      renderer.setClearColor(0x000000, 1); renderer.clear();
+      renderer.render(scene, camera);
+      renderer.readRenderTargetPixels(rt, 0, 0, 4, 4, px);
+      ok = px[0] > 200 && px[px.length - 4] > 200;
+    } catch (e) {
+      console.error(e);
+    } finally {
+      renderer.setRenderTarget(prevTarget); renderer.setClearColor(prevColor, prevAlpha);
+      rt.dispose(); g.dispose(); mat.dispose();
+    }
+    if (!ok) console.warn('the fine ground reads the terrain wrong on this GPU: coarse ground only');
+    return ok;
+  }
+
   // ------------------------------------------------------------------ loop
   const H = 1 / 500;
   const LESSON_STEPS = 8;           // lessons tick every 8 physics steps...
@@ -743,7 +799,7 @@
 ` +
       `CPU ms  phys ${(perf.phys * k).toFixed(1)}  update ${(perf.upd * k).toFixed(1)}  render ${(perf.draw * k).toFixed(1)}
 ` +
-      `${r.calls} draws  ${Math.round(r.triangles / 1000)}k tris  shadows ${renderer.shadowMap.enabled ? 'on' : 'off'}  ${state.quality}
+      `${r.calls} draws  ${Math.round(r.triangles / 1000)}k tris  shadows ${renderer.shadowMap.enabled ? 'on' : 'off'}  ${state.quality}  ground ${perf.ground || '?'}
 ${perf.gpu}` +
       (perf.load ? `
 load ms  ${perf.load}` : '');

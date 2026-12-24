@@ -748,6 +748,30 @@
       }
     }
 
+    /** What fineGroundWorks (main.js) checks on the GPU: grid vertices' heights and colours as
+     *  the textures hold them, and the smooth height at a few points as heightAt has it. */
+    fineProbe() {
+      const T = this.terrain, n = T.n, c = Math.floor(n / 2), d = this.fine.colData;
+      const vtx = [[c + 7, c - 11], [c - 23, c + 5], [c + 31, c + 29]].map(([i, j]) => {
+        const k = j * n + i;
+        return { i, j, h: T.H[k], c: [d[k * 4], d[k * 4 + 1], d[k * 4 + 2]] };
+      });
+      const pts = [[37.3, -51.7], [-12.9, 23.4], [101.6, 88.2]].map(([x, z]) => ({ x, z, h: T.heightAt(x, z) }));
+      return { glsl: FINE_GROUND_GLSL, uniforms: this.fine.uniforms, vtx, pts };
+    }
+
+    /** Back to the coarse ground only (the GPU draws the fine ground wrong): no fine mesh, no
+     *  grass, and no hole in the coarse mesh for them. */
+    dropFineGround() {
+      if (!this.fine) return;
+      this.fine.uniforms.qFine.value.set(1e7, 1e7, -1, 0);
+      for (const o of [this.fine._mesh, this.grass && this.grass._mesh]) {
+        if (!o) continue;
+        this.scene.remove(o); o.geometry.dispose(); o.material.dispose();
+      }
+      this.fine = null; this.grass = undefined;
+    }
+
     /** The tufts' material: lit like the ground (normals straight up), coloured by it. */
     _grassMaterial() {
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide });
