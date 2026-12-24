@@ -994,59 +994,121 @@
 
   // ------------------------------------------------------------------------------------------
   // Acro tricks, recognised from the drone's motion. A "manoeuvre" runs from the moment the drone
-  // rotates fast (> 2.5 rad/s) until it has been calm (< 1.5 rad/s) for 0.4 s; then the body pitch
-  // and roll turned through, the height gained or lost and the change in flight direction classify it.
+  // rotates fast (> 2.5 rad/s) until it has been calm (< 1.5 rad/s) for 0.4 s, not upside down;
+  // then the body pitch and roll turned through, the height gained or lost and the change in
+  // flight direction classify it. Calm upside down does not end it (a pilot pausing inverted
+  // between the half roll and the pull of a Split-S is still flying one), unless it lasts.
+  // (Calm and steeply tilted, as FPV pilots fly fast, ends it: then it ended tipped over.)
+  //
+  // Every check is kept with its value, so a manoeuvre plainly meant as a trick that missed comes
+  // back as an attempt saying what was missing (`attempt`, set on the tick the manoeuvre ends).
   class TrickDetector {
     constructor() { this.reset(); this._up = new V3(); this._fw = new V3(); }
-    reset() { this.m = null; this.dive = null; }
-    /** Advances one tick; returns the trick just completed ('powerloop' | 'splits' | 'matty' | 'dive') or null. */
+    reset() { this.m = null; this.dive = null; this.attempt = null; }
+    /** Advances one tick; returns the trick just completed ('powerloop' | 'splits' | 'matty' | 'dive') or null.
+     *  `attempt` is then { trick, ok, checks: [{ k, ok, v, need }] } for a manoeuvre that ended this
+     *  tick and looked like a trick (recognised or not), else null. */
     update(dt, d) {
       const w = d.w, wm = w.length();
       const up = this._up.set(0, 1, 0).applyQuaternion(d.q), fw = this._fw.set(0, 0, -1).applyQuaternion(d.q);
       let trick = null;
+      this.attempt = null;
       // ---- dive: nose well down, falling fast, then pulled out with height to spare
-      if (fw.y < -0.7 && d.vel.y < -8) { if (!this.dive) this.dive = { y0: d.pos.y }; }
+      // (the way down of a loop or a Split-S, nose down and fast, is part of that trick, not a dive)
+      if (fw.y < -0.7 && d.vel.y < -8) { if (!this.dive) this.dive = { y0: d.pos.y, inTrick: !!this.m && (this.m.pitch > 1 || Math.abs(this.m.roll) > 1) }; }
+      else if (this.dive && this.dive.inTrick && d.vel.y > -3) this.dive = null;
       else if (this.dive && d.vel.y > -3) {
-        if (this.dive.y0 - d.pos.y >= TrickDetector.DIVE_DROP && d.agl >= 3 && up.y > 0.5) trick = 'dive';
+        const drop = this.dive.y0 - d.pos.y;
+        const checks = [
+          { k: 'diveDrop', ok: drop >= TrickDetector.DIVE_DROP, v: Math.round(drop), need: TrickDetector.DIVE_DROP },
+          { k: 'diveLow', ok: d.agl >= 3, v: Math.round(d.agl), need: 3 },
+          { k: 'upright', ok: up.y > 0.5 },
+        ];
+        const ok = checks.every(c => c.ok);
+        if (ok) trick = 'dive';
+        // (a steep descent of a few metres is no attempt at a dive)
+        if (ok || drop >= 10) this.attempt = { trick: 'dive', ok, checks };
         this.dive = null;
       }
       // ---- rotating manoeuvres
       if (!this.m) {
-        if (wm > 2.5) this.m = { pitch: 0, roll: 0, y0: d.pos.y, maxY: d.pos.y, vx: d.vel.x, vz: d.vel.z, calm: 0 };
+        if (wm > 2.5) this.m = { pitch: 0, roll: 0, y0: d.pos.y, maxY: d.pos.y, vx: d.vel.x, vz: d.vel.z, calm: 0, still: 0, first: null };
       }
       if (this.m) {
         const m = this.m;
         m.pitch += w.x * dt; m.roll += w.z * dt; m.maxY = Math.max(m.maxY, d.pos.y);
-        m.calm = wm < 1.5 ? m.calm + dt : 0;
-        if (m.calm >= 0.4) { this.m = null; trick = trick || this._classify(m, d, up); }
+        // which axis turned first (a Split-S starts with the roll, a Matty flip with the pitch)
+        if (!m.first) { if (Math.abs(m.roll) > 1) m.first = 'roll'; else if (Math.abs(m.pitch) > 1) m.first = 'pitch'; }
+        const calm = wm < 1.5;
+        const inverted = up.y < 0;
+        m.calm = calm && !inverted ? m.calm + dt : 0;
+        m.still = calm && inverted ? m.still + dt : 0; // calm upside down
+        const paused = m.still >= TrickDetector.PAUSE;
+        if (m.calm >= 0.4 || paused || d.crashed) {
+          this.m = null;
+          if (!d.crashed) {
+            const a = this._assess(m, d, up, paused);
+            if (a) { this.attempt = this.attempt || a; if (a.ok) trick = trick || a.trick; }
+          }
+        }
       }
       return trick;
     }
-    _classify(m, d, up) {
-      const P = Math.abs(m.pitch) * 180 / Math.PI, R = Math.abs(m.roll) * 180 / Math.PI;
+    /** The trick manoeuvre [m] was meant as, with every check; null for one that was no trick
+     *  (a roll, a forward flip, a wobble). */
+    _assess(m, d, up, paused) {
+      const DEG = 180 / Math.PI, P = Math.abs(m.pitch) * DEG, R = Math.abs(m.roll) * DEG;
       const s0 = Math.hypot(m.vx, m.vz), s1 = Math.hypot(d.vel.x, d.vel.z);
+      const turn = s1 < 2 || s0 < 0.5 ? 0 : Math.acos(clamp((m.vx * d.vel.x + m.vz * d.vel.z) / (s0 * s1), -1, 1)) * DEG;
+      const dy = d.pos.y - m.y0, climb = m.maxY - m.y0, back = m.pitch > 0;
+      // the trick it was meant as, from its shape
+      let trick = null;
+      if (m.first === 'roll' && R >= 60 && P >= 90 && back) trick = 'splits';
+      else if (m.first === 'pitch' && back && P >= 120) trick = R >= 90 ? 'matty' : P >= 250 || turn < 90 ? 'powerloop' : 'matty';
+      else if (back && P >= 300 && R < 90) trick = 'powerloop';
+      if (!trick) return null;
+      const r = Math.round;
       // must start from real forward flight and end the right way up (FPV pilots exit tilted forward: up to ~63 deg)
-      if (up.y < 0.45 || s0 < 5 || d.crashed) return null;
-      const turn = s1 < 2 ? 0 : Math.acos(clamp((m.vx * d.vel.x + m.vz * d.vel.z) / (s0 * s1), -1, 1)) * 180 / Math.PI;
-      const dy = d.pos.y - m.y0;
-      if (m.pitch > 0 && P >= 300 && R < 90 && m.maxY - m.y0 >= 4 && turn < 60) return 'powerloop';
-      if (turn >= 120 && P >= 150) {
-        if (R >= 150 && dy <= -4) return 'splits';
-        if (m.pitch > 0 && dy >= -1) return 'matty';
-      }
-      return null;
+      const checks = [{ k: 'speed', ok: s0 >= 5, v: r(s0 * 3.6), need: 18 }];
+      if (trick === 'powerloop') checks.push(
+        { k: 'pitch', ok: P >= 300, v: r(P), need: 300 },
+        { k: 'level', ok: R < 90, v: r(R), need: 90 },
+        { k: 'climb', ok: climb >= 4, v: r(climb), need: 4 },
+        { k: 'sameWay', ok: turn < 60, v: r(turn), need: 60 });
+      else if (trick === 'splits') checks.push(
+        { k: 'roll', ok: R >= 150, v: r(R), need: 150 },
+        { k: 'pitch', ok: P >= 150, v: r(P), need: 150 },
+        { k: 'back', ok: turn >= 120, v: r(turn), need: 120 },
+        { k: 'drop', ok: dy <= -4, v: r(Math.max(0, -dy)), need: 4 });
+      else checks.push(
+        { k: 'pitch', ok: P >= 150, v: r(P), need: 150 },
+        { k: 'back', ok: turn >= 120, v: r(turn), need: 120 },
+        { k: 'hold', ok: dy >= -1, v: r(Math.max(0, -dy)), need: 1 });
+      checks.push(paused ? { k: 'pause', ok: false } : { k: 'upright', ok: up.y >= 0.45 });
+      return { trick, ok: checks.every(c => c.ok), checks };
     }
   }
   TrickDetector.DIVE_DROP = 25; // m
+  TrickDetector.PAUSE = 4;      // s calm upside down that ends a manoeuvre all the same
+  // the height to start each trick from (the explainer's step 1): the practice flight's "ready" check
+  TrickDetector.START_ALT = { powerloop: 30, splits: 20, matty: 10, dive: 40 };
+
+  /** What an attempt missed, in words: the trick's name and its first [max] failed checks. */
+  function trickMissText(a, max = 2) {
+    const failed = a.checks.filter(c => !c.ok).slice(0, max);
+    return tr('trickMiss', { name: tr('trick_' + a.trick), why: failed.map(c => tr('chk_' + c.k, c)).join(' · ') });
+  }
 
   class AcroTricks extends Lesson {
-    reset() { super.reset(); this.det = new TrickDetector(); this.got = {}; this.landT = 0; this.last = ''; this.time = 0; }
+    reset() { super.reset(); this.det = new TrickDetector(); this.got = {}; this.landT = 0; this.last = ''; this.miss = ''; this.time = 0; }
+    get countsTricks() { return true; } // (the free-flight trick toasts stay quiet: this lesson says it)
     update(dt, d) {
       if (this.done) return { text: this.resultText, progress: 1 };
       const list = AcroTricks.TRICKS, n = list.length;
       if (d.armed) this.time += dt;
-      const t = this.det.update(dt, d);
+      const t = this.det.update(dt, d), a = this.det.attempt;
       if (t && !this.got[t]) { this.got[t] = true; this.last = t; }
+      if (a) this.miss = a.ok ? '' : trickMissText(a) + '\n';
       const count = list.filter(x => this.got[x]).length;
       if (count >= n) {
         if (this.held(dt, d.onGround && d.vel.length() < 0.3)) {
@@ -1057,10 +1119,40 @@
         return { text: tr('tricksLand'), progress: 0.9 };
       }
       const marks = list.map(x => `${tr('trick_' + x)} ${this.got[x] ? '✔' : '✘'}`).join('  ');
-      const head = !d.armed ? tr('tricksArm') : this.last ? tr('trickGot', { name: tr('trick_' + this.last) }) : '';
+      const head = !d.armed ? tr('tricksArm') : this.miss ? this.miss : this.last ? tr('trickGot', { name: tr('trick_' + this.last) }) : '';
       return { text: head + marks, progress: 0.9 * count / n };
     }
   }
+
+  // One trick, practised over and over (from the tricks explainer): no end, no score, an endless
+  // battery (the app's config). It says what the trick needs before it is flown (speed, height),
+  // live, and after each attempt what was missing.
+  class TrickPractice extends Lesson {
+    constructor(id, trick) { super(id); this.trick = trick; }
+    // (the count stays through a crash and a reset: it is the practice's, not one flight's)
+    reset() { super.reset(); this.det = new TrickDetector(); this.n = this.n || 0; this.result = ''; this.resultT = 0; }
+    get countsTricks() { return true; }
+    update(dt, d) {
+      const k = this.trick, name = tr('trick_' + k);
+      const t = this.det.update(dt, d), a = this.det.attempt;
+      if (t === k) { this.n++; this.result = tr('practiceGot', { name }); this.resultT = TrickPractice.SHOW; }
+      else if (t) { this.result = tr('practiceOther', { name: tr('trick_' + t), want: name }); this.resultT = TrickPractice.SHOW; }
+      else if (a && !a.ok) { this.result = trickMissText(a, 3); this.resultT = TrickPractice.SHOW; }
+      else this.resultT = Math.max(0, this.resultT - dt);
+      let line;
+      if (!d.armed) line = tr('tricksArm');
+      else if (this.resultT > 0) line = this.result;
+      else {
+        // ready? the trick's start: real forward speed, and height
+        const v = Math.hypot(d.vel.x, d.vel.z) * 3.6, h = d.agl, need = TrickDetector.START_ALT[k];
+        const mark = (ok) => (ok ? '✔' : '✘');
+        line = tr('practiceReady', { v: Math.round(v), vOk: mark(v >= 18), h: Math.round(h), hOk: mark(h >= need), need });
+      }
+      return { text: tr('practiceCount', { name, n: this.n }) + '\n' + line, progress: Math.min(1, this.n / TrickPractice.GOAL) };
+    }
+  }
+  TrickPractice.SHOW = 6;  // s an attempt's result stays up
+  TrickPractice.GOAL = 5;  // clean ones fill the bar (just a bar: practice never ends)
   AcroTricks.TRICKS = ['powerloop', 'splits', 'matty', 'dive']; // names: i18n.js trick_<id>
 
   // ------------------------------------------------------------------------------------------
@@ -1347,11 +1439,15 @@
       case 'rings_acro_slalom': return new Rings(id, 12, 1.5, 'acroslalom');
       case 'acro_flip': return new AcroFlip(id);
       case 'acro_tricks': return new AcroTricks(id);
+      case 'practice_powerloop': return new TrickPractice(id, 'powerloop'); // (from the tricks explainer)
+      case 'practice_splits': return new TrickPractice(id, 'splits'); // (from the tricks explainer)
+      case 'practice_matty': return new TrickPractice(id, 'matty'); // (from the tricks explainer)
+      case 'practice_dive': return new TrickPractice(id, 'dive'); // (from the tricks explainer)
       case 'hunt': return new Hunt(id);
       // missions (missions.js) are lessons built from objectives
       default: return (window.QMissions && window.QMissions.create(id)) || new Free('free');
     }
   }
 
-  window.QLessons = { createLesson, Lesson, Beacon, Hunt, Rings, Boat, TrickDetector, Cine, COURSES, LOS_BACK, PAD_R, pilotXZ, glowMat, settledAt, bearing, angleDiff };
+  window.QLessons = { createLesson, Lesson, Beacon, Hunt, Rings, Boat, TrickDetector, TrickPractice, trickMissText, Cine, COURSES, LOS_BACK, PAD_R, pilotXZ, glowMat, settledAt, bearing, angleDiff };
 })();

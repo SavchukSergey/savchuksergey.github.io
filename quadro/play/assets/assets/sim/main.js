@@ -40,7 +40,7 @@
 
   // ------------------------------------------------------------------ renderer
   // Created by load(), once the graphics quality is known.
-  // High (desktop): logarithmic depth, so a 5 cm near plane (FPV next to the ground) and a 12 km
+  // High (on a desktop GPU; see tiledGpu): logarithmic depth, so a 5 cm near plane (FPV next to the ground) and a 12 km
   // far plane don't make shorelines and the water surface z-fight. Every fragment then writes its
   // own depth, which turns off early depth testing; on mobile (tile-based) GPUs that made the
   // overdraw of terrain, trees and water expensive (a few FPS on a Mali tablet). Medium / low use a
@@ -48,12 +48,28 @@
   // camera) and a 6 km far plane (the thinnest fog, alpine, hides 97 % there). Custom shaders include the logdepthbuf chunks, which compile away when it is off.
   let renderer = null;
   const camera = new THREE.PerspectiveCamera(110, 1, 0.05, 12000);
+  /** A tile-based mobile GPU (phones, tablets, TVs, Arm Chromebooks), by its name: there the
+   *  logarithmic depth was 95-100 ms of high's 165-185 ms frame on a Mali-G57 tablet
+   *  (tools/bench-costs.mjs). Asked of a throwaway context, before the renderer is made. */
+  function tiledGpu() {
+    try {
+      const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+      if (!gl) return false;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const name = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+      const lose = gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+      return /Mali|Adreno|PowerVR|Apple GPU|Immortalis|Xclipse|Maleoon|VideoCore/i.test(name);
+    } catch (e) { return false; }
+  }
   function makeRenderer(q) {
-    const logDepth = q === 'high';
-    renderer = new THREE.WebGLRenderer({ antialias: q !== 'low', powerPreference: 'high-performance', logarithmicDepthBuffer: logDepth });
+    // (high on a mobile GPU: everything else of high, the plain depth of medium)
+    const Q = window.QTerrain.qualityOf(q), logDepth = Q.logDepth && !tiledGpu();
+    state.logDepth = logDepth;
+    renderer = new THREE.WebGLRenderer({ antialias: Q.antialias, powerPreference: 'high-performance', logarithmicDepthBuffer: logDepth });
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
-    renderer.shadowMap.type = q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.autoClear = false;
     document.body.appendChild(renderer.domElement);
     // the device can take the GPU away (memory pressure, a driver reset): freeze the flight rather
@@ -97,8 +113,7 @@
   function resize() {
     if (!renderer) return;
     const w = window.innerWidth, h = window.innerHeight;
-    const q = state.quality;
-    const cap = q === 'high' ? 2 : q === 'medium' ? 1.5 : 1;
+    const cap = window.QTerrain.qualityOf(state.quality).dprCap;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap) * state.resScale);
     renderer.setSize(w, h);
     camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -112,7 +127,8 @@
     input: { roll: 0, pitch: 0, yaw: 0, throttle: 0 },
     prevPos: new V3(), prevQ: new THREE.Quaternion(), curPos: new V3(), curQ: new THREE.Quaternion(), lerpOk: false,
     dirty: true, wakeT: 0, drawnT: 0, wasStill: false, disposed: false, raf: 0,
-    view: 'fpv', paused: false, loaded: false, gfxLost: false, quality: 'high', resScale: 1, slowT: 0, adaptT: 0,
+    view: 'fpv', paused: false, loaded: false, gfxLost: false, quality: 'high', resScale: 1, resStep: 0, adaptT: 0,
+    adapt: { t: 0, slowT: 0, fastT: 0, upT: -1e9, upFrom: 0, ceil: 0, ceilUntil: 0, hold: 20 },
     cfg: {}, acc: 0, lsteps: 0, last: performance.now(), telemT: 0, lessonT: 0,
     fps: 60, fpsAcc: 0, fpsN: 0, camPos: new V3(), camSmooth: new V3(), gimbalQ: new THREE.Quaternion(), losQ: new THREE.Quaternion(),
     staticT: 0, lessonStatus: null, lessonDone: false,
@@ -488,6 +504,8 @@
     state.cfg = sanitizeCfg(m.cfg);
     // (practice options are for free flight: a lesson's battery and range are part of it)
     if ((m.lesson || 'free') !== 'free') { delete state.cfg.endlessBattery; delete state.cfg.endlessSignal; }
+    // (where the dynamic resolution settled last time at this quality)
+    state.resStep = savedResStep(state.quality); state.resScale = RES_STEPS[state.resStep];
     try {
       makeRenderer(state.quality);
     } catch (e) {
@@ -500,7 +518,7 @@
     }
     perfInit(m.perf);
     resize();
-    renderer.shadowMap.enabled = state.quality !== 'low';
+    renderer.shadowMap.enabled = !!window.QTerrain.qualityOf(state.quality).shadows;
     send({ t: 'loading', msg: window.QI18n.t('loadTerrain') });
     const tLoad = performance.now();
     // Built in steps with a pause between them, so the app can show each step on a progress
@@ -516,6 +534,8 @@
       for (;;) {
         const r = it.next();
         if (r.done) return r.value;
+        // (a step waiting on something, the ground's photos: it yields the promise)
+        if (r.value && typeof r.value.then === 'function') { await r.value; t0 = performance.now(); continue; }
         if (performance.now() - t0 > 40) { await yieldUi(); t0 = performance.now(); }
       }
     };
@@ -570,7 +590,7 @@
         await yieldUi();
         tc = performance.now();
         try {
-          const px = state.quality === 'low' ? 512 : 768;
+          const px = window.QTerrain.qualityOf(state.quality).minimap;
           const img = await sliced(window.QMinimap.renderMinimapSteps(world, px));
           send({ t: 'minimap', img, size: world.terrain.size, range: drone.radioRange });
         } catch (e) { if (e === DISPOSED) throw e; console.error(e); }
@@ -761,18 +781,42 @@
   const H = 1 / 500;
   const LESSON_STEPS = 8;           // lessons tick every 8 physics steps...
   const LESSON_DT = LESSON_STEPS * H; // ...16 ms: the lesson clock, live and in a replay
-  /** Dynamic resolution: below 40 FPS for ~2 s, render at 80 % of the resolution (down to 50 %);
-   *  still slow at the floor, shadows go off. Called twice a second with the measured FPS. Only
-   *  ever lowers, so it can't oscillate; a new flight starts again from full resolution. */
+  /** Dynamic resolution, in steps of RES_STEPS. Called twice a second with the measured FPS.
+   *  Below 40 FPS for ~2 s: a step down (still slow at the lowest, shadows go off, for good: back
+   *  on, every material recompiles). At 55 FPS or more (the screen's refresh, as good as it
+   *  gets) for ~5 s: a step up. A step up that turns out too slow is the ceiling for a while,
+   *  each time twice as long (20 s, 40 s, 80 s...), so it settles instead of see-sawing. The step
+   *  it settles on is kept (per quality, in the page's storage) and the next flight starts there,
+   *  instead of slow frames while it walks down again. */
+  const RES_STEPS = [1, 0.85, 0.72, 0.61, 0.5];
+  const RES_KEY = (q) => 'quadro.resStep.' + q;
+  function savedResStep(q) {
+    try { const v = Number(window.localStorage && window.localStorage.getItem(RES_KEY(q))); return v > 0 && v < RES_STEPS.length ? Math.floor(v) : 0; } catch (e) { return 0; }
+  }
+  function saveResStep() {
+    try { if (window.localStorage) window.localStorage.setItem(RES_KEY(state.quality), String(state.resStep)); } catch (e) { /* (no storage: starts at full) */ }
+  }
+  function setResStep(k) { state.resStep = k; state.resScale = RES_STEPS[k]; resize(); }
   function adaptQuality(fps) {
-    if (state.paused || state.hidden) { state.slowT = 0; return; }
-    state.adaptT += 0.5;
+    const a = state.adapt;
+    if (state.paused || state.hidden) { a.slowT = 0; a.fastT = 0; return; }
+    state.adaptT += 0.5; a.t += 0.5;
     if (state.adaptT < 3) return; // let the first frames (shader compile, uploads) pass
-    state.slowT = fps < 40 ? state.slowT + 0.5 : 0;
-    if (state.slowT < 2) return;
-    state.slowT = 0;
-    if (state.resScale > 0.55) { state.resScale = Math.max(0.5, state.resScale * 0.8); resize(); }
-    else if (renderer.shadowMap.enabled) { renderer.shadowMap.enabled = false; state.scene.traverse((o) => { if (o.material) [].concat(o.material).forEach((mm) => { mm.needsUpdate = true; }); }); }
+    a.slowT = fps < 40 ? a.slowT + 0.5 : 0;
+    a.fastT = fps >= 55 ? a.fastT + 0.5 : 0;
+    if (a.slowT >= 2) {
+      a.slowT = 0; a.fastT = 0;
+      // (soon after a step up: that step is too much)
+      if (a.t - a.upT < 6 && state.resStep < a.upFrom) { a.ceil = a.upFrom; a.ceilUntil = a.t + a.hold; a.hold *= 2; }
+      if (state.resStep < RES_STEPS.length - 1) { setResStep(state.resStep + 1); saveResStep(); }
+      else if (renderer.shadowMap.enabled) { renderer.shadowMap.enabled = false; state.scene.traverse((o) => { if (o.material) [].concat(o.material).forEach((mm) => { mm.needsUpdate = true; }); }); }
+    } else if (a.fastT >= 5 && state.resStep > 0) {
+      a.fastT = 0;
+      const ceil = a.t < a.ceilUntil ? a.ceil : 0;
+      if (state.resStep - 1 < ceil) return;
+      a.upFrom = state.resStep; a.upT = a.t;
+      setResStep(state.resStep - 1); saveResStep();
+    }
   }
 
   // ------------------------------------------------------------------ performance readout
@@ -799,7 +843,7 @@
 ` +
       `CPU ms  phys ${(perf.phys * k).toFixed(1)}  update ${(perf.upd * k).toFixed(1)}  render ${(perf.draw * k).toFixed(1)}
 ` +
-      `${r.calls} draws  ${Math.round(r.triangles / 1000)}k tris  shadows ${renderer.shadowMap.enabled ? 'on' : 'off'}  ${state.quality}  ground ${perf.ground || '?'}
+      `${r.calls} draws  ${Math.round(r.triangles / 1000)}k tris  shadows ${renderer.shadowMap.enabled ? 'on' : 'off'}  ${state.quality}  ground ${perf.ground || '?'}  depth ${state.logDepth ? 'log' : 'plain'}
 ${perf.gpu}` +
       (perf.load ? `
 load ms  ${perf.load}` : '');
@@ -817,11 +861,15 @@ load ms  ${perf.load}` : '');
    *  the name). Not in the acro tricks lesson, which counts them itself, nor in GPS mode, which
    *  can't fly them; not in a replay. */
   function trickTick(d) {
-    if (state.replay || state.lesson.id === 'acro_tricks') return;
+    if (state.replay || state.lesson.countsTricks) return; // (the tricks lesson and a practice say it themselves)
     const det = state.tricks || (state.tricks = new window.QLessons.TrickDetector());
     if (d.mode === 'beginner' || !d.armed || d.crashed) { det.reset(); return; }
-    const t = det.update(LESSON_DT, d);
+    const t = det.update(LESSON_DT, d), a = det.attempt;
     if (t) send({ t: 'event', e: 'trick', msg: t });
+    // a trick tried that didn't count: what was missing (the app shows it when the coach is on).
+    // Not for a flip from a hover: in free flight that is a flip, not a power loop gone wrong
+    // (a practice or the tricks lesson says it all the same).
+    else if (a && !a.ok && !a.checks.some((c) => c.k === 'speed' && c.v < 11)) send({ t: 'event', e: 'trickMiss', msg: window.QLessons.trickMissText(a) });
   }
 
   /** One lesson tick (live). Completion and failure are reported the moment they happen. */
@@ -875,7 +923,7 @@ load ms  ${perf.load}` : '');
     if (still && now > state.wakeT && now - state.drawnT < STILL_REDRAW_MS) return;
     state.drawnT = now;
     // (a replay catching up with a seek is slow on purpose: not a sign of a slow GPU)
-    if (state.replay && state.replay.seekTo != null) { state.fpsAcc = 0; state.fpsN = 0; state.slowT = 0; }
+    if (state.replay && state.replay.seekTo != null) { state.fpsAcc = 0; state.fpsN = 0; state.adapt.slowT = 0; state.adapt.fastT = 0; }
     else if (!still) {
       state.fpsAcc += dt; state.fpsN++;
       if (state.fpsAcc > 0.5) { state.fps = state.fpsN / state.fpsAcc; state.fpsAcc = 0; state.fpsN = 0; adaptQuality(state.fps); }

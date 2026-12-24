@@ -75,7 +75,7 @@
     const rec = new window.QReplay.Recorder();
     rec.every = SAMPLE;
     const inp = { roll: 0, pitch: 0, yaw: 0, throttle: 0.4 };
-    const steps = [], keys = [], got = [];
+    const steps = [], keys = [], got = [], attempts = [];
     const det = new window.QLessons.TrickDetector();
     let t = 0, tick = 0, minY = ALT, prev = { roll: 0, pitch: 0, yaw: 0, throttle: 0.4 };
     rec.finish(0, d, inp);
@@ -90,7 +90,7 @@
         t += H;
         rec.sample(t, d, inp);
         minY = Math.min(minY, d.pos.y);
-        if ((tick += H) >= SAMPLE - 1e-9) { tick -= SAMPLE; const k2 = det.update(SAMPLE, d); if (k2) got.push(k2); }
+        if ((tick += H) >= SAMPLE - 1e-9) { tick -= SAMPLE; const k2 = det.update(SAMPLE, d); if (k2) got.push(k2); if (det.attempt) attempts.push(det.attempt); }
       }
       st.to = t;
       prev = to;
@@ -99,7 +99,7 @@
     // poses to draw along the path: through the trick itself (not the run-up), ~4 a second
     const t0 = steps[1] ? steps[1].from : 0, t1 = steps[steps.length - 1].from + 0.4;
     for (let k = t0; k <= t1 + 1e-9; k += 0.25) keys.push(+k.toFixed(3));
-    const out = { rec: rec.toJSON(), steps, keys, duration: t, crashed: d.crashed, recognised: got, minY, upEnd: new THREE.Vector3(0, 1, 0).applyQuaternion(d.q).y };
+    const out = { rec: rec.toJSON(), steps, keys, duration: t, crashed: d.crashed, recognised: got, attempts, minY, upEnd: new THREE.Vector3(0, 1, 0).applyQuaternion(d.q).y };
     if (!phases) cache[id] = out;
     return out;
   }

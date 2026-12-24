@@ -1,7 +1,7 @@
 // Scene construction: sky, lights, terrain material, water, vegetation, buildings, collision.
 (function () {
   'use strict';
-  const { Terrain, MAPS, lin } = window.QTerrain;
+  const { Terrain, MAPS, lin, qualityOf } = window.QTerrain;
   const { mulberry32 } = window.QNoise;
   const DEG = Math.PI / 180;
 
@@ -12,6 +12,47 @@
       return mix(mix(qhash(i), qhash(i+vec2(1.0,0.0)), u.x), mix(qhash(i+vec2(0.0,1.0)), qhash(i+vec2(1.0,1.0)), u.x), u.y);
     }
     float qfbm(vec2 p){ float s=0.0, a=0.5; for(int i=0;i<5;i++){ s+=a*qnoise(p); p=p*2.03+vec2(17.0,9.0); a*=0.5; } return s; }
+  `;
+
+  /** qnoise as a texture: the same smooth value noise (a random value per whole-number lattice
+   *  point, smoothstep between), baked at 4 texels per lattice cell, so the linear filter between
+   *  texels follows the smooth curve closely. 128 cells across, tiling; the four channels are
+   *  independent. Worked out per pixel from sin() hashes (16 for the ground's four layers, 20 for
+   *  the sky's clouds, 36 for the water's waves) it was a fifth of a frame on a Mali-G57 tablet
+   *  (tools/bench-costs.mjs): a texture read each is far cheaper. Mipmapped, so far away it
+   *  averages out instead of sparkling. */
+  function noiseData(cells = 128, per = 4) {
+    const n = cells * per, data = new Uint8Array(n * n * 4);
+    let x = 0x9e3779b9;
+    const rnd = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+    for (let ch = 0; ch < 4; ch++) {
+      const v = new Float32Array(cells * cells);
+      for (let i = 0; i < v.length; i++) v[i] = rnd();
+      const at = (i, j) => v[(j % cells) * cells + (i % cells)];
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        // (texel centres: the filter's sample points)
+        const fx = (i + 0.5) / per, fz = (j + 0.5) / per, ci = Math.floor(fx), cj = Math.floor(fz);
+        let a = fx - ci, b = fz - cj; a = a * a * (3 - 2 * a); b = b * b * (3 - 2 * b);
+        const h = (at(ci, cj) * (1 - a) + at(ci + 1, cj) * a) * (1 - b) + (at(ci, cj + 1) * (1 - a) + at(ci + 1, cj + 1) * a) * b;
+        data[(j * n + i) * 4 + ch] = Math.round(h * 255);
+      }
+    }
+    return { data, size: n, cells };
+  }
+  let noiseTex = null;
+  function noiseTexture() {
+    if (noiseTex) return noiseTex;
+    const d = noiseData(), t = new THREE.DataTexture(d.data, d.size, d.size, THREE.RGBAFormat);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true; t.needsUpdate = true;
+    return (noiseTex = t);
+  }
+  // qtnoise4(p): qnoise's look from the texture (lattice cells of 1, as qnoise), its four
+  // independent channels at once
+  const NOISE_TEX_GLSL = `
+    uniform sampler2D tNoise;
+    vec4 qtnoise4(vec2 p) { return texture2D(tNoise, p * (1.0 / 128.0)); }
   `;
 
   /** The ground's close-up detail, made here (no image to download): a tiling 256 x 256 texture,
@@ -68,6 +109,9 @@
     // three axes at 11 and 37 m (no stretching on cliffs, strata across them)
     float qTerrainDetail(vec3 p, vec3 n, float steep, float dist) {
       float f1 = 1.0 - smoothstep(5.0, 70.0, dist), f2 = 1.0 - smoothstep(20.0, 320.0, dist), f3 = 1.0 - smoothstep(80.0, 1100.0, dist);
+    #ifdef QTEX
+      float g = 0.0; // (the grain: the photos have it, qGroundTex)
+    #else
       float t1 = texture2D(tDetail, p.xz / 4.0).r;
     #ifndef QLOW
       // (on a slope, from the side too: seen from above only, it stretched into streaks)
@@ -79,19 +123,26 @@
       }
     #endif
       float g = 0.32 * (t1 - 0.5) * f1 * qAmt; // (the grain: soil and grass, hardly any on sand)
+    #endif
     #ifndef QLOW
-      g += 0.45 * (texture2D(tDetail, p.xz / 19.0 + vec2(0.37, 0.71)).r - 0.5) * f2;
+    #ifndef QTEX
+      g += 0.45 * (texture2D(tDetail, p.xz / 19.0 + vec2(0.37, 0.71)).r - 0.5) * f2; // (the photos' scale: they have it)
+    #endif
       g += 0.42 * (texture2D(tDetail, p.xz / 71.0 + vec2(0.13, 0.29)).r - 0.5) * f3;
       float rk = 0.0;
       if (steep > 0.001) { // (flat ground, most of it: no rock to sample)
       vec3 b = pow(abs(n), vec3(4.0)); b /= (b.x + b.y + b.z);
+    #ifndef QTEX
       vec2 px = vec2(p.z, p.y * 1.6), py = p.xz, pz = vec2(p.x, p.y * 1.6);
       float r1 = texture2D(tDetail, px / 11.0).g * b.x + texture2D(tDetail, py / 11.0).g * b.y + texture2D(tDetail, pz / 11.0).g * b.z;
       float r2 = texture2D(tDetail, px / 37.0).g * b.x + texture2D(tDetail, py / 37.0).g * b.y + texture2D(tDetail, pz / 37.0).g * b.z;
+    #endif
       // layers in the rock seen from far: long horizontal bands on the walls
       float r3 = texture2D(tDetail, vec2((p.x + p.z) / 140.0, p.y / 9.0)).g;
-      rk = 0.5 * (r1 - 0.5) * (1.0 - smoothstep(10.0, 200.0, dist)) + 0.45 * (r2 - 0.5) * (1.0 - smoothstep(40.0, 900.0, dist))
-               + 0.32 * (r3 - 0.5) * (1.0 - b.y) * (1.0 - smoothstep(300.0, 3000.0, dist));
+      rk = 0.32 * (r3 - 0.5) * (1.0 - b.y) * (1.0 - smoothstep(300.0, 3000.0, dist));
+    #ifndef QTEX
+      rk += 0.5 * (r1 - 0.5) * (1.0 - smoothstep(10.0, 200.0, dist)) + 0.45 * (r2 - 0.5) * (1.0 - smoothstep(40.0, 900.0, dist));
+    #endif
       }
     #else
       g += 0.38 * (texture2D(tDetail, p.xz / 19.0 + vec2(0.37, 0.71)).r - 0.5) * f2;
@@ -107,6 +158,189 @@
       float hx = texture2D(tDetail, uv + vec2(e / 4.0, 0.0)).r - texture2D(tDetail, uv - vec2(e / 4.0, 0.0)).r;
       float hz = texture2D(tDetail, uv + vec2(0.0, e / 4.0)).r - texture2D(tDetail, uv - vec2(0.0, e / 4.0)).r;
       return normalize(n - vec3(hx, 0.0, hz) * 1.6);
+    }
+  `;
+
+  // ---------------------------------------------------------------- the ground's photo textures
+  // Six ground types (the layers of tools/build-ground-textures.py, in its order), each with the
+  // map colours it is recognised by (the palettes of terrain.js, in sRGB): the ground's shader
+  // weighs each vertex's colour against these and draws the two strongest types' photos.
+  // 'grey' (pavement, scree, gravel) is asphalt on the paved maps (the ones with structures),
+  // rock elsewhere.
+  const GROUND_TYPES = ['grass', 'dirt', 'rock', 'sand', 'snow', 'asphalt'];
+  const GROUND_REFS = [
+    [0x5f7f34, 'grass'], [0x7c8f3c, 'grass'], [0x4a6b2a, 'grass'], [0x3e5a26, 'grass'], [0x9b9a5a, 'grass'],
+    [0x6c8a45, 'grass'], [0x5c8a30, 'grass'],
+    [0x7a6447, 'dirt'], [0x6b5a3e, 'dirt'], [0x5a4a32, 'dirt'], [0xa5532f, 'dirt'], [0xb86b3c, 'dirt'], [0x8c4529, 'dirt'],
+    [0x77736b, 'rock'], [0x5a5650, 'rock'],
+    [0xc8b68a, 'sand'], [0xd2a56d, 'sand'], [0xc48a52, 'sand'], [0xd9b98c, 'sand'],
+    [0xf2f5f8, 'snow'],
+    [0x3d3f42, 'asphalt'],
+    [0x8f8a82, 'grey'], [0x9a907c, 'grey'], [0x9c9890, 'grey'], [0x8a8680, 'grey'], [0x7c7a74, 'grey'],
+  ];
+  /** The refs as the shader takes them: xyz the square root of the linear colour (closer to how
+   *  different colours look than linear), w the layer. */
+  function groundRefs(paved) {
+    return GROUND_REFS.map(([hex, type]) => {
+      const c = new THREE.Color().setHex(hex); // (linear, THREE.ColorManagement)
+      const t = type === 'grey' ? (paved ? 'asphalt' : 'rock') : type;
+      return new THREE.Vector4(Math.sqrt(c.r), Math.sqrt(c.g), Math.sqrt(c.b), GROUND_TYPES.indexOf(t));
+    });
+  }
+
+  /** The map's saved grid (assets/sim/maps/<id>.js, tools/bake-maps.mjs), decoded: { key, H, E,
+   *  M }; null when it can't be had (no file, no DecompressionStream: the grid is then worked
+   *  out, the same numbers, slower). */
+  async function bakedMap(id) {
+    window.QBakedMaps = window.QBakedMaps || {};
+    if (!window.QBakedMaps[id]) {
+      await new Promise((res, rej) => {
+        const el = document.createElement('script'), v = new URLSearchParams(location.search).get('v');
+        el.src = 'maps/' + id + '.js' + (v ? '?v=' + encodeURIComponent(v) : '');
+        el.dataset.optional = '1'; // (loader.js: its failing to load is no fatal error)
+        el.onload = res; el.onerror = () => rej(new Error('maps/' + id + '.js did not load'));
+        document.head.appendChild(el);
+      });
+    }
+    const b = window.QBakedMaps[id];
+    const inflate = async (b64) => {
+      const bin = atob(b64), u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const out = new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate-raw')));
+      return new Uint8Array(await out.arrayBuffer());
+    };
+    const [h, e, m] = await Promise.all([inflate(b.h), inflate(b.e), inflate(b.m)]);
+    delete window.QBakedMaps[id]; // (its strings: the next flight loads the file again, from the cache)
+    return window.QTerrain.decodeBaked(b.key, b.n, h, e, m);
+  }
+
+  const groundTexCache = {};
+  /** The photo textures at [size] (px), as two texture arrays (colour detail, normals), loading
+   *  ground-tex.js first (6 MB: only when a quality uses it). Resolves to null when they can't be
+   *  had (the file missing, an old browser): the ground then has its procedural detail only. Kept
+   *  for the next flight (a new renderer uploads them again). */
+  function groundTextures(size) {
+    if (groundTexCache[size]) return groundTexCache[size];
+    return (groundTexCache[size] = (async () => {
+      if (!window.QGroundTex) {
+        await new Promise((res, rej) => {
+          const el = document.createElement('script'), v = new URLSearchParams(location.search).get('v');
+          el.src = 'ground-tex.js' + (v ? '?v=' + encodeURIComponent(v) : '');
+          el.dataset.optional = '1'; // (loader.js: its failing to load is no fatal error)
+          el.onload = res; el.onerror = () => rej(new Error('ground-tex.js did not load'));
+          document.head.appendChild(el);
+        });
+      }
+      const L = window.QGroundTex.layers, one = size * size * 4;
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = size;
+      const g = cv.getContext('2d', { willReadFrequently: true });
+      g.imageSmoothingQuality = 'high';
+      const col = new Uint8Array(one * L.length), nor = new Uint8Array(one * L.length);
+      for (let i = 0; i < L.length; i++) {
+        for (const [url, out] of [[L[i].color, col], [L[i].normal, nor]]) {
+          const img = new Image();
+          img.src = url;
+          await img.decode();
+          g.drawImage(img, 0, 0, size, size);
+          out.set(g.getImageData(0, 0, size, size).data, i * one);
+        }
+      }
+      const metres = L.map((l) => l.metres);
+      window.QGroundTex = undefined; // (13 MB of strings; the browser keeps the file for another size)
+      const arr = (data) => {
+        const t = new THREE.DataArrayTexture(data, size, size, L.length);
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+        t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+        return t;
+      };
+      return { color: arr(col), normal: arr(nor), scale: metres.map((m) => 1 / m) };
+    })().catch((e) => {
+      console.warn('ground textures:', e && e.message);
+      delete groundTexCache[size];
+      return null;
+    }));
+  }
+
+  // The ground types' weights and choice use no arrays indexed at run time (w[i], qGScale[L]):
+  // on a Mali GPU such an array leaves the registers for memory, and that cost a quarter of the
+  // frame. Six weights are two vec3s; a type is a one-hot pair of vec3s; the choice is compares.
+
+  // the vertex's weight for each ground type: its colour against each type's colours
+  const GROUND_TEX_VERT_GLSL = `
+    uniform vec4 qGRef[${GROUND_REFS.length}];
+    varying vec3 vGW0; // grass, dirt, rock
+    varying vec3 vGW1; // sand, snow, asphalt
+    void qGroundWeights(vec3 c) {
+      vec3 s = sqrt(max(c, vec3(0.0))), wa = vec3(0.0), wb = vec3(0.0);
+      for (int i = 0; i < ${GROUND_REFS.length}; i++) {
+        vec3 d = s - qGRef[i].xyz;
+        float e = exp(-dot(d, d) * 90.0), L = qGRef[i].w;
+        wa = max(wa, e * step(abs(vec3(0.0, 1.0, 2.0) - L), vec3(0.5)));
+        wb = max(wb, e * step(abs(vec3(3.0, 4.0, 5.0) - L), vec3(0.5)));
+      }
+      vGW0 = wa; vGW1 = wb;
+    }
+  `;
+  // a pixel's photo detail (a factor on the colour, 1 = none) and tilted normal (world space):
+  // the two strongest types, each less the third's weight (so neither jumps in where the order
+  // changes); rock also on the steep, projected from the side there (no streaks down cliffs)
+  const GROUND_TEX_FRAG_GLSL = `
+    uniform highp sampler2DArray tGround;
+    uniform highp sampler2DArray tGroundN;
+    uniform vec3 qGScaleA; // 1 / each photo's size (m): grass, dirt, rock
+    uniform vec3 qGScaleB; // sand, snow, asphalt
+    uniform float qGAmt;
+    varying vec3 vGW0;
+    varying vec3 vGW1;
+    // the strongest of the six (A, B): its weight, layer, and one-hot mask (oa, ob)
+    float qGTop(vec3 A, vec3 B, out float L, out vec3 oa, out vec3 ob) {
+      float m = A.x; L = 0.0;
+      if (A.y > m) { m = A.y; L = 1.0; }
+      if (A.z > m) { m = A.z; L = 2.0; }
+      if (B.x > m) { m = B.x; L = 3.0; }
+      if (B.y > m) { m = B.y; L = 4.0; }
+      if (B.z > m) { m = B.z; L = 5.0; }
+      oa = step(abs(vec3(0.0, 1.0, 2.0) - L), vec3(0.5)); ob = step(abs(vec3(3.0, 4.0, 5.0) - L), vec3(0.5));
+      return m;
+    }
+    // layer L (its scale k): from above, or on a slope from the side it faces more (one read, not
+    // two), or on a wall from that side alone
+    vec4 qGS(highp sampler2DArray t, vec3 p, vec3 n, float L, float k, float side) {
+      if (side < 0.01) return texture(t, vec3(p.xz * k, L));
+      vec4 sd = texture(t, vec3((abs(n.x) > abs(n.z) ? p.zy : p.xy) * k, L));
+      if (side > 0.99) return sd;
+      return mix(texture(t, vec3(p.xz * k, L)), sd, side);
+    }
+    vec3 qGroundTex(vec3 p, vec3 n, float steep, float dist, out vec3 nrm) {
+      nrm = n;
+      // none beyond 2.2 km: there the photos' mipmaps average to no change anyway
+      float qFar = smoothstep(1200.0, 2200.0, dist);
+      if (qFar > 0.999) return vec3(1.0);
+      vec3 A = vec3(vGW0.xy, max(vGW0.z, steep * 1.5)), B = vGW1, oa, ob;
+      float La, Lb, Lc;
+      float wa = qGTop(A, B, La, oa, ob);
+      float ka = dot(oa, qGScaleA) + dot(ob, qGScaleB);
+      A -= oa * 10.0; B -= ob * 10.0;
+      float wb = qGTop(A, B, Lb, oa, ob);
+      float kb = dot(oa, qGScaleA) + dot(ob, qGScaleB);
+      A -= oa * 10.0; B -= ob * 10.0;
+      float c3 = max(qGTop(A, B, Lc, oa, ob), 0.0);
+      wa -= c3; wb -= c3;
+      float sum = wa + wb;
+      if (sum < 1e-4) { wa = 1.0; wb = 0.0; sum = 1.0; }
+      wa /= sum; wb /= sum;
+      float side = smoothstep(0.08, 0.3, 1.0 - n.y);
+      vec3 col = qGS(tGround, p, n, La, ka, La == 2.0 ? side : 0.0).rgb * wa;
+      if (wb > 0.01) col += qGS(tGround, p, n, Lb, kb, Lb == 2.0 ? side : 0.0).rgb * wb;
+      if (dist < 160.0) { // (farther the bumps are below a pixel: their mipmaps flat anyway)
+        // the strongest type's bumps only (one read); the photos' rows run down from the top,
+        // so their green (up the image) is towards -z
+        vec2 t = (qGS(tGroundN, p, n, La, ka, 0.0).xy * 2.0 - 1.0) * wa;
+        nrm = normalize(n + vec3(t.x, 0.0, -t.y));
+      }
+      return mix(vec3(1.0), col * 2.0, qGAmt * (1.0 - qFar));
     }
   `;
 
@@ -297,10 +531,23 @@
       };
     }
 
-    /** Colours from the coarse grid's geometry (once it is built). */
-    setColors(color) {
-      const c = color.array, d = this.colData;
-      for (let k = 0; k < c.length / 3; k++) { d[k * 4] = c[k * 3]; d[k * 4 + 1] = c[k * 3 + 1]; d[k * 4 + 2] = c[k * 3 + 2]; }
+    /** Colours from the coarse grid's geometry (once it is built), one per grid vertex. On low
+     *  quality the coarse mesh has every [stride]th vertex only: its colours are spread over the
+     *  grid between them (as the mesh draws them). Copied as they were, they filled a quarter of
+     *  the grid and left the rest black: a black square under the drone, and no grass. */
+    setColors(color, stride = 1) {
+      const c = color.array, d = this.colData, n = this.T.n, m = (n - 1) / stride + 1;
+      if (c.length !== m * m * 3) throw new Error(`fine ground colours: ${c.length / 3} for a ${m} x ${m} mesh`);
+      for (let j = 0; j < n; j++) {
+        const fj = j / stride, j0 = Math.min(m - 2, Math.floor(fj)), v = fj - j0;
+        for (let i = 0; i < n; i++) {
+          const fi = i / stride, i0 = Math.min(m - 2, Math.floor(fi)), u = fi - i0;
+          const a = (j0 * m + i0) * 3, b = a + 3, e = a + m * 3, f = e + 3, k = (j * n + i) * 4;
+          for (let ch = 0; ch < 3; ch++) {
+            d[k + ch] = (c[a + ch] * (1 - u) + c[b + ch] * u) * (1 - v) + (c[e + ch] * (1 - u) + c[f + ch] * u) * v;
+          }
+        }
+      }
       this.uniforms.qCol.value.needsUpdate = true;
     }
 
@@ -429,11 +676,11 @@
     ]),
     broad: () => merge([
       part(new THREE.CylinderGeometry(0.2, 0.34, 3.4, 6), 0x5e4630, M(0, 1.7, 0)),
-      part(jitter(new THREE.IcosahedronGeometry(2.6, 1), 0.7, 3).toNonIndexed(), 0x4d7a2f, M(0, 5.2, 0, 1, 0.85, 1)),
-      part(jitter(new THREE.IcosahedronGeometry(1.7, 1), 0.5, 5).toNonIndexed(), 0x5a8a36, M(1.2, 4.4, 0.6, 1, 0.85, 1)),
+      part(jitter(new THREE.IcosahedronGeometry(2.6, 1), 0.7, 3), 0x4d7a2f, M(0, 5.2, 0, 1, 0.85, 1)),
+      part(jitter(new THREE.IcosahedronGeometry(1.7, 1), 0.5, 5), 0x5a8a36, M(1.2, 4.4, 0.6, 1, 0.85, 1)),
     ]),
     shrub: () => merge([
-      part(jitter(new THREE.IcosahedronGeometry(0.75, 1), 0.3, 7).toNonIndexed(), 0x7d7f45, M(0, 0.45, 0, 1.2, 0.7, 1.2)),
+      part(jitter(new THREE.IcosahedronGeometry(0.75, 1), 0.3, 7), 0x7d7f45, M(0, 0.45, 0, 1.2, 0.7, 1.2)),
     ]),
     cactus: () => merge([
       part(new THREE.CylinderGeometry(0.24, 0.27, 3.2, 8), 0x4f7a3a, M(0, 1.6, 0)),
@@ -562,7 +809,22 @@
       this._hit = { kind: '', nx: 0, ny: 0, nz: 0, depth: 0 }; // reused collision result
     }
 
+    /** The height grid: the map's saved one when the page can have it (loaded while the loading
+     *  screen shows: the loader awaits the promise this yields), else worked out. */
+    *_heightsSteps() {
+      let baked = null;
+      if (!this._sync && typeof DecompressionStream === 'function' && typeof document !== 'undefined' && typeof Image === 'function') {
+        let got;
+        const p = bakedMap(this.terrain.id).then((v) => { got = { v }; }, (e) => { console.warn('saved map:', e && e.message); got = { v: null }; });
+        while (!got) yield p;
+        baked = got.v;
+      }
+      yield* this.terrain.generateHeightsSteps(baked);
+    }
+
+    /** The whole build at once (tests, tools): nothing waited for (no photo textures, no saved map). */
     build(lesson) {
+      this._sync = true;
       for (const s of this.buildSteps(lesson)) { const it = s.run(); if (it) window.QTerrain.drain(it); }
     }
 
@@ -586,9 +848,11 @@
           this.def = terrain.def;
           this.rnd = mulberry32(this.def.seed + 99);
           this.buildingSites = this._chooseBuildingSites(this.def.buildings || 0);
+          // the map's own levelled spots end here (its saved grid has them); the lesson's follow
+          terrain.baseFlattens = terrain.flatten.length;
           if (lesson && lesson.prepare) lesson.prepare(this);
         }),
-        step('heights', tr('loadTerrain'), 25, () => this.terrain.generateHeightsSteps()),
+        step('heights', tr('loadTerrain'), 25, () => this._heightsSteps()),
         step('terrain', tr('loadLandscape'), 20, () => { this._setupAtmosphere(); return this._setupTerrain(); }),
         step('objects', tr('loadObjects'), 3, () => {
           this._setupWater(); this._setupBuildings();
@@ -650,12 +914,15 @@
           top: { value: a.top }, horizon: { value: a.horizon },
           fogc: { value: a.fog },
           sunDir: { value: this.sunDir }, sunColor: { value: a.sunColor },
-          cover: { value: a.cover }, time: { value: 0 }, haze: { value: a.haze }, cloudLight: { value: a.cloudLight },
+          cover: { value: a.cover }, time: { value: 0 }, haze: { value: a.haze }, cloudLight: { value: a.cloudLight }, tNoise: { value: noiseTexture() },
         },
-        vertexShader: `varying vec3 vDir; void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }`,
+        // on the far plane (just inside it: exactly on it, some GPUs clip it), behind everything
+        vertexShader: `varying vec3 vDir; void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = vec4(p.xy, p.w * 0.999999, p.w); }`,
         fragmentShader: `
           uniform vec3 top, horizon, fogc, sunDir, sunColor; uniform float cover, time, haze, cloudLight; varying vec3 vDir;
-          ${NOISE_GLSL}
+          ${NOISE_TEX_GLSL}
+          float qfbmT(vec2 p){ vec4 a = qtnoise4(p), b = qtnoise4(p * 2.03 + vec2(17.0, 9.0)), c = qtnoise4(p * 4.12 + vec2(51.5, 27.3)), e = qtnoise4(p * 8.37 + vec2(121.0, 64.0)), f = qtnoise4(p * 16.99 + vec2(262.0, 139.0));
+            return 0.5 * a.r + 0.25 * b.g + 0.125 * c.b + 0.0625 * e.a + 0.03125 * f.r; }
           void main(){
             vec3 d = normalize(vDir);
             float h = clamp(d.y, 0.0, 1.0);
@@ -663,7 +930,7 @@
             col = mix(col, fogc, (1.0 - smoothstep(-0.02, 0.12, d.y)));
             float s = max(dot(d, sunDir), 0.0);
             vec2 uv = d.xz / (d.y + 0.12) * 1.3 + vec2(time * 0.004, time * 0.0015);
-            float n = qfbm(uv * 1.6);
+            float n = qfbmT(uv * 1.6);
             float c = smoothstep(1.0 - cover - 0.05, 1.0 - cover + 0.35, n) * smoothstep(0.0, 0.2, d.y);
             vec3 cloud = mix(vec3(0.62, 0.66, 0.72), vec3(1.0), smoothstep(0.3, 0.9, n)) * (0.85 + 0.35 * pow(s, 4.0));
             cloud *= cloudLight * mix(vec3(1.0), sunColor, 0.3);
@@ -677,16 +944,20 @@
       });
       this.skyMat = skyMat;
       this.sky = new THREE.Mesh(new THREE.SphereGeometry(9000, 32, 16), skyMat);
-      this.sky.renderOrder = -10; this.sky.frustumCulled = false;
+      // Drawn after everything opaque, depth-tested: its clouds (fbm per pixel) are worked out
+      // only where the sky shows. Drawn first, it shaded the whole screen and the land painted over
+      // most of it: 13-24 ms of a frame on a Mali-G57 tablet (tools/bench-costs.mjs). (Water and
+      // other transparent things still come after it.)
+      this.sky.renderOrder = 1e9; this.sky.frustumCulled = false;
       scene.add(this.sky);
 
       const hemi = new THREE.HemisphereLight(a.horizon, new THREE.Color(0x6b5a40).multiplyScalar(Math.min(1, a.hemiI / 1.15)), a.hemiI);
       scene.add(hemi);
       const sun = this.sun = new THREE.DirectionalLight(a.sunColor, a.sunI);
       sun.position.copy(this.lightDir).multiplyScalar(400);
-      if (this.quality !== 'low') {
+      if (qualityOf(this.quality).shadows) {
         sun.castShadow = true;
-        const sz = this.quality === 'high' ? 2048 : 1024;
+        const sz = qualityOf(this.quality).shadowMap;
         sun.shadow.mapSize.set(sz, sz);
         const cam = sun.shadow.camera;
         cam.left = -70; cam.right = 70; cam.top = 70; cam.bottom = -70; cam.near = 10; cam.far = 900;
@@ -730,20 +1001,29 @@
 
     // --------------------------------------------------------------- terrain
     *_setupTerrain() {
-      const T = this.terrain, low = this.quality === 'low';
+      const T = this.terrain, Q = qualityOf(this.quality), low = Q.lowShader;
+      // the photo textures (not on low quality; not in a build at once, nor without images: tests):
+      // the load waits for them, yielding the promise to the loader (main.js)
+      if (Q.groundTex && !low && !this._sync && typeof Image === 'function') {
+        let got;
+        const p = groundTextures(Q.groundTex).then((v) => { got = { v }; });
+        while (!got) yield p;
+        this.groundTex = got.v;
+      }
       // the fine mesh near the drone: the smooth surface heightAt flies on, where the coarse
       // triangles (4.6-8 m) showed facets; the coarse mesh leaves a hole for it
-      this.fine = this.vertexTextures ? new FineGround(T, low ? 64 : this.quality === 'medium' ? 96 : 128, T.step / 4) : null;
+      this.fine = this.vertexTextures ? new FineGround(T, Q.fineGrid, T.step / 4) : null;
       const mat = this._terrainMaterial(false);
       const [inner, far] = yield* T.buildMeshesSteps(mat);
       this.scene.add(inner); this.scene.add(far);
+      this.tiles = inner; // (their detail set by distance each frame: Terrain.updateTileLod)
       if (!this.fine) return;
       const fineMat = this._terrainMaterial(true);
-      this.fine.setColors(inner.children[0].geometry.attributes.color);
+      this.fine.setColors(inner.children[0].geometry.attributes.color, T.meshStride);
       this.scene.add(this.fine.mesh(fineMat));
       // grass tufts around the drone (not on low quality: weak GPUs)
-      if (!low && T.def.grass !== false) {
-        this.grass = new GrassCover(this.fine, T, this.quality === 'medium' ? 22 : 30, 0.62);
+      if (Q.grass > 0 && T.def.grass !== false) {
+        this.grass = new GrassCover(this.fine, T, Q.grass, 0.62);
         this.scene.add(this.grass.mesh(this._grassMaterial()));
       }
     }
@@ -784,9 +1064,11 @@
           .replace('#include <color_vertex>', '#include <color_vertex>\nvec3 qGP, qGC; qGrassTuft(qGP, qGC); vColor.rgb = qGC;')
           .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
           .replace('#include <begin_vertex>', 'vec3 transformed = qGP;');
-        // both faces lit as the ground (three.js turns the normal round on a back face)
+        // both faces lit as the ground: straight up (three.js turns the normal round on a back
+        // face). (Not from vNormal: three.js r160+ shades a geometry without a normal attribute
+        // flat, and then declares no vNormal.)
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
+          .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);');
       };
       return mat;
     }
@@ -797,18 +1079,26 @@
      *  one, with a hole where the fine mesh is. */
     _terrainMaterial(fine) {
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 });
-      const low = this.quality === 'low', tex = detailTexture(), amt = this.terrain.def.detail ?? 1, rockAmt = this.terrain.def.rockDetail ?? (this.terrain.def.detail ?? 1);
-      const F = this.fine;
-      mat.defines = Object.assign(mat.defines || {}, low ? { QLOW: '' } : {}, fine ? { QFINE: '' } : {});
-      mat.customProgramCacheKey = () => 'terrain' + (low ? '-low' : '') + (fine ? '-fine' : '');
+      const low = qualityOf(this.quality).lowShader, tex = detailTexture(), amt = this.terrain.def.detail ?? 1, rockAmt = this.terrain.def.rockDetail ?? (this.terrain.def.detail ?? 1);
+      const F = this.fine, G = !low && this.groundTex;
+      mat.defines = Object.assign(mat.defines || {}, low ? { QLOW: '' } : {}, fine ? { QFINE: '' } : {}, G ? { QTEX: '' } : {});
+      mat.customProgramCacheKey = () => 'terrain' + (low ? '-low' : '') + (fine ? '-fine' : '') + (G ? '-tex' : '');
       mat.onBeforeCompile = (sh) => {
+        if (G) {
+          Object.assign(sh.uniforms, {
+            tGround: { value: G.color }, tGroundN: { value: G.normal },
+            qGScaleA: { value: new THREE.Vector3(...G.scale.slice(0, 3)) }, qGScaleB: { value: new THREE.Vector3(...G.scale.slice(3, 6)) },
+            qGAmt: { value: this.terrain.def.texture ?? 1 }, qGRef: { value: groundRefs(!!this.terrain.def.structures) },
+          });
+        }
         sh.uniforms.tDetail = { value: tex };
+        sh.uniforms.tNoise = { value: noiseTexture() };
         sh.uniforms.qAmt = { value: amt };
         sh.uniforms.qRockAmt = { value: rockAmt };
         // (no fine mesh: a hole of no size)
         Object.assign(sh.uniforms, F ? F.uniforms : { qFine: { value: new THREE.Vector4(0, 0, -1, 0) } });
         let vs = sh.vertexShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\n' + (fine ? FINE_GROUND_GLSL : ''));
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\n' + (fine ? FINE_GROUND_GLSL : '') + (G ? GROUND_TEX_VERT_GLSL : ''));
         if (fine) {
           vs = vs
             .replace('#include <color_vertex>', '#include <color_vertex>\nvec3 qFP, qFN, qFC; qFineGround(position.xz, qFP, qFN, qFC); vColor.rgb = qFC;')
@@ -817,9 +1107,9 @@
         }
         const start = fine ? 'vec3 transformed = qFP;' : '#include <begin_vertex>';
         sh.vertexShader = vs
-          .replace(start, start + '\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);');
+          .replace(start, start + '\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);' + (G ? '\nqGroundWeights(vColor.rgb);' : ''));
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\nuniform vec4 qFine;\n' + NOISE_GLSL + TERRAIN_DETAIL_GLSL)
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\nuniform vec4 qFine;\n' + NOISE_TEX_GLSL + TERRAIN_DETAIL_GLSL + (G ? GROUND_TEX_FRAG_GLSL : ''))
           .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
             #ifndef QFINE
               // (the fine mesh is drawn here)
@@ -829,10 +1119,10 @@
             float qNear = 0.0, qSteep = 0.0; vec3 qN = vec3(0.0, 1.0, 0.0);
             {
               float dist = length(vWPos - cameraPosition);
-              float n1 = qnoise(vWPos.xz * 0.08);
-              float n2 = qnoise(vWPos.xz * 0.45 + 3.0);
-              float n3 = qnoise(vWPos.xz * 2.1 + 7.0);
-              float n4 = qnoise(vWPos.xz * 8.0 + 1.0);
+              float n1 = qtnoise4(vWPos.xz * 0.08).r;
+              float n2 = qtnoise4(vWPos.xz * 0.45 + 3.0).g;
+              float n3 = qtnoise4(vWPos.xz * 2.1 + 7.0).b;
+              float n4 = qtnoise4(vWPos.xz * 8.0 + 1.0).a;
               float f2 = 1.0 - smoothstep(60.0, 500.0, dist);
               float f3 = 1.0 - smoothstep(8.0, 120.0, dist);
               float f4 = 1.0 - smoothstep(2.0, 25.0, dist);
@@ -847,7 +1137,11 @@
               float qFade = qSoft * mix(qAmt, qRockAmt * 1.4, steep);
               qNear = (1.0 - smoothstep(4.0, 35.0, dist)) * qSoft * qAmt * qAmt; // the bump: only close up (farther it shimmers)
               diffuseColor.rgb *= 1.0 + qTerrainDetail(vWPos, wn, steep, dist) * qFade;
-            #ifndef QLOW
+            #ifdef QTEX
+              // the photos: their detail, and their bumps out to 160 m (mipmapped: no shimmer)
+              diffuseColor.rgb *= qGroundTex(vWPos, wn, steep, dist, qN);
+              qNear = (1.0 - smoothstep(40.0, 160.0, dist)) * qGAmt;
+            #elif !defined(QLOW)
               if (dist < 35.0) qN = qBumpNormal(vWPos, wn);
             #endif
             }`)
@@ -868,7 +1162,7 @@
         transparent: true, fog: true,
         extensions: { derivatives: true }, // fwidth() on WebGL1
         uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
-          time: { value: 0 }, top: { value: this.atmos.top.clone() }, horizon: { value: this.atmos.horizon.clone() },
+          time: { value: 0 }, tNoise: { value: noiseTexture() }, top: { value: this.atmos.top.clone() }, horizon: { value: this.atmos.horizon.clone() },
           deep: { value: new THREE.Color(0x1f4a5a).multiplyScalar(Math.min(1, this.atmos.hemiI / 1.15)) }, sunDir: { value: this.sunDir }, sunColor: { value: this.atmos.sunColor.clone().multiplyScalar(this.atmos.sunI / 3.2) },
         }]),
         vertexShader: `
@@ -884,15 +1178,15 @@
           uniform float time; uniform vec3 top, horizon, deep, sunDir, sunColor; varying vec3 vW;
           #include <fog_pars_fragment>
           #include <logdepthbuf_pars_fragment>
-          ${NOISE_GLSL}
+          ${NOISE_TEX_GLSL}
           // Anti-aliased waves: each octave fades out once a pixel covers more than ~1/3 of its
           // period (fw = world size of one pixel), otherwise distant / grazing water sparkles and
           // shimmers with every tiny camera movement.
           float octave(float f, float fw){ return 1.0 - smoothstep(0.15, 0.4, f * fw); }
           float wave(vec2 p, float fw){
-            return qnoise(p*0.15 + vec2(time*0.05, time*0.03)) * 0.6 * octave(0.15, fw)
-                 + qnoise(p*0.6 - vec2(time*0.11, -time*0.07)) * 0.3 * octave(0.6, fw)
-                 + qnoise(p*2.3 + vec2(time*0.3, time*0.2)) * 0.1 * octave(2.3, fw);
+            return qtnoise4(p*0.15 + vec2(time*0.05, time*0.03)).r * 0.6 * octave(0.15, fw)
+                 + qtnoise4(p*0.6 - vec2(time*0.11, -time*0.07)).g * 0.3 * octave(0.6, fw)
+                 + qtnoise4(p*2.3 + vec2(time*0.3, time*0.2)).b * 0.1 * octave(2.3, fw);
           }
           void main(){
             #include <logdepthbuf_fragment>
@@ -1148,6 +1442,7 @@
       this.skyMat.uniforms.time.value = this.time;
       if (this.waterMat) this.waterMat.uniforms.time.value = this.time;
       this.sky.position.copy(camPos);
+      if (this.tiles) this.terrain.updateTileLod(this.tiles, camPos);
       // shadow follows the drone, moved in whole shadow-map texels across the light (its camera's
       // right and up axes): edges then rasterise the same each frame instead of crawling
       const f = focus || camPos;
@@ -1170,7 +1465,7 @@
         u.cam.value.copy(camPos); u.time.value = this.time;
         if (wind) u.fall.value.set(wind.x, -9, wind.z);
       }
-      const maxD = this.quality === 'low' ? 600 : this.quality === 'medium' ? 900 : 1100;
+      const maxD = qualityOf(this.quality).treeDist;
       const zero = this._zeroM || (this._zeroM = new THREE.Matrix4().makeScale(0, 0, 0));
       for (const c of this.treeChunks) {
         const d = Math.hypot(c.userData.center.x - camPos.x, c.userData.center.z - camPos.z);
@@ -1313,5 +1608,5 @@
     addCollider(min, max, kind) { this.colliders.push({ min, max, kind }); }
   }
 
-  window.QWorld = { riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS, detailData };
+  window.QWorld = { riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS, detailData, GROUND_TYPES, GROUND_REFS, groundRefs };
 })();

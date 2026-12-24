@@ -17,6 +17,7 @@
   window.addEventListener('error', function (e) {
     var el = e.target;
     if (el && el.tagName === 'SCRIPT') {
+      if (el.dataset && el.dataset.optional) return; // (ground-tex.js: the sim goes on without it)
       var file = (el.getAttribute('src') || '').split('?')[0];
       // the language: i18n.js (loaded first) takes it from the page's ?lang=; English without it
       report(window.QI18n ? window.QI18n.t('loadScript', { file: file }) : 'Could not load the simulator (' + file + '). Check your connection, then reload.');

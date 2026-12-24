@@ -547,7 +547,70 @@
   // Coarse terrain ring drawn around the detailed map out to the horizon.
   // Minimum height of flattened sites (pads, buildings) above the water surface (m).
   const FLATTEN_DRY_MARGIN = 1.0;
+  /** What each graphics quality draws: the one place to tune a tier or add one. (The land
+   *  itself, heightAt, is the same on every quality.)
+   *  dprCap: the most device pixels per CSS pixel drawn (dynamic resolution scales below it);
+   *  antialias (MSAA); shadows: null or 'pcf' (three.js has since removed PCFSoft, falling back to
+   *  PCF: high used it), and the shadow map's size; logDepth:
+   *  logarithmic depth (desktop GPUs only, see main.js tiledGpu); meshStride: the terrain mesh
+   *  drawn with every nth vertex; lowShader: the ground's cheaper shader (one sample each, no
+   *  bump); fineGrid: the smooth ground's grid near the drone (cells a side); grass: tufts'
+   *  radius (m; 0: none); treeSpacing (m) and treeDist (the farthest drawn, m); minimap (px); groundTex: the ground's photo textures' size (px; 0: none). */
+  const QUALITY = {
+    low:    { dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  minimap: 512, groundTex: 0    },
+    medium: { dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  minimap: 768, groundTex: 512  },
+    high:   { dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, minimap: 768, groundTex: 1024 },
+  };
+  /** A quality's settings (an unknown one: high's, as the page defaults to). */
+  const qualityOf = (q) => QUALITY[q] || QUALITY.high;
+
   const FAR_SIZE = 14000, FAR_SEGS = 175;
+  // the detailed grid's tiles: their triangles' detail by distance from the camera (from: metres
+  // to the tile's box). Out there a cell is a few pixels across; every 4th vertex still makes it
+  // 1/7 of the far mesh's.
+  const TILE_LOD = [{ stride: 1, from: 0 }, { stride: 2, from: 350 }, { stride: 4, from: 800 }];
+
+  /** A tile's triangles (grid of [n] vertices a side, cells i0..i1 x j0..j1) using every
+   *  [stride]th vertex inside, every vertex along its rim: the inner lattice (the multiples of
+   *  stride strictly inside), and between it and the rim a strip on each side, zipped from the
+   *  two rows of points (each corner's diagonal shared by two strips). Wound as the full grid
+   *  (a, c, b: facing up). */
+  function tileIndices(n, i0, i1, j0, j1, stride) {
+    const out = [];
+    const id = (i, j) => j * n + i;
+    const ci0 = (Math.floor(i0 / stride) + 1) * stride, ci1 = (Math.ceil(i1 / stride) - 1) * stride;
+    const cj0 = (Math.floor(j0 / stride) + 1) * stride, cj1 = (Math.ceil(j1 / stride) - 1) * stride;
+    if (stride === 1 || ci1 - ci0 < stride || cj1 - cj0 < stride) {
+      for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) { const a = id(i, j), b = a + 1, c = a + n, d = c + 1; out.push(a, c, b, b, c, d); }
+      return out;
+    }
+    for (let j = cj0; j < cj1; j += stride) for (let i = ci0; i < ci1; i += stride) {
+      const a = id(i, j), b = id(i + stride, j), c = id(i, j + stride), d = id(i + stride, j + stride);
+      out.push(a, c, b, b, c, d);
+    }
+    // (i, j) points: the triangle wound as the grid's (its xz cross product negative)
+    const tri = (p, q, r) => {
+      const cr = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+      if (cr === 0) return;
+      if (cr < 0) out.push(id(p[0], p[1]), id(q[0], q[1]), id(r[0], r[1]));
+      else out.push(id(p[0], p[1]), id(r[0], r[1]), id(q[0], q[1]));
+    };
+    // outer: the rim's points from corner to corner; inner: the lattice's edge, corner to corner;
+    // ax: which coordinate runs along the side
+    const zip = (outer, inner, ax) => {
+      let o = 0, k = 0;
+      while (o < outer.length - 1 || k < inner.length - 1) {
+        const takeOuter = k >= inner.length - 1 || (o < outer.length - 1 && outer[o + 1][ax] - outer[0][ax] <= (inner[k + 1][ax] - inner[0][ax]) * (outer[outer.length - 1][ax] - outer[0][ax]) / (inner[inner.length - 1][ax] - inner[0][ax]));
+        if (takeOuter) { tri(outer[o], outer[o + 1], inner[k]); o++; } else { tri(outer[o], inner[k + 1], inner[k]); k++; }
+      }
+    };
+    const row = (a, b, fixed, along, step) => { const r = []; for (let v = a; along === 0 ? v <= b : v <= b; v += step) r.push(along === 0 ? [v, fixed] : [fixed, v]); return r; };
+    zip(row(i0, i1, j0, 0, 1), row(ci0, ci1, cj0, 0, stride), 0);           // the near edge (j0)
+    zip(row(i0, i1, j1, 0, 1), row(ci0, ci1, cj1, 0, stride), 0);           // the far edge (j1)
+    zip(row(j0, j1, i0, 1, 1), row(cj0, cj1, ci0, 1, stride), 1);           // the left edge (i0)
+    zip(row(j0, j1, i1, 1, 1), row(cj0, cj1, ci1, 1, stride), 1);           // the right edge (i1)
+    return out;
+  }
   const Erosion = { LIMIT: 10 };
   /** The grid's outer band (vertices) that eases into the far mesh. */
   const Seam = { BAND: 24 };
@@ -600,11 +663,15 @@
   }
 
   const clampN = (x, a, b) => (x < a ? a : x > b ? b : x);
+  // a height in whole cm as the grid stores it (Float32): a levelled spot's height is then
+  // exactly its ground's
+  const cmF = (h) => Math.fround(Math.round(h * 100) / 100);
 
   class Terrain {
     constructor(mapId, quality) {
       this.extent = FAR_SIZE / 2; // the world (far mesh) ends this far from the centre
-      this.def = Object.prototype.hasOwnProperty.call(MAPS, mapId) ? MAPS[mapId] : MAPS.hills;
+      this.id = Object.prototype.hasOwnProperty.call(MAPS, mapId) ? mapId : 'hills';
+      this.def = MAPS[this.id];
       this.N = new Noise(this.def.seed);
       this.size = 2400;
       this.half = this.size / 2;
@@ -614,12 +681,12 @@
       // the physics, still use them all). 420: the apps' default (medium), as it was; 520 for
       // all took low's load from 1.8 to 5 s (the noise), for detail the near ground draws anyway.
       this.segs = 420;
-      this.meshStride = quality === 'low' ? 2 : 1;
+      this.meshStride = qualityOf(quality).meshStride;
       this.water = this.def.water;
       const N = this.N;
       this.rivers = (this.def.rivers || []).map((r, i) => new River(N, r, this.water, i + 1));
       // pad elevation & flatten
-      this.padH = Math.max(this.baseHeight(0, 0), this.water + 2.5);
+      this.padH = cmF(Math.max(this.baseHeight(0, 0), this.water + 2.5));
       this.flatten = [{ x: 0, z: 0, r0: 22, r1: 75, h: this.padH }];
     }
 
@@ -697,27 +764,76 @@
     /** Level the ground around (x, z) for a pad / building. Never below the water line: a site in
      *  a hollow becomes a small dry plateau instead of a pad lying under the lake surface. */
     addFlatten(x, z, r0, r1) {
-      const h = Math.max(this.rawHeight(x, z), this.water + FLATTEN_DRY_MARGIN);
+      const h = cmF(Math.max(this.rawHeight(x, z), this.water + FLATTEN_DRY_MARGIN));
       this.flatten.push({ x, z, r0, r1, h });
       return h;
     }
 
-    generateHeights() { drain(this.generateHeightsSteps()); }
+    generateHeights(baked) { drain(this.generateHeightsSteps(baked)); }
 
-    /** generateHeights in slices of rows (a generator), so the loader can keep the page responsive. */
-    *generateHeightsSteps() {
+    /** generateHeights in slices of rows (a generator), so the loader can keep the page responsive.
+     *  The grid is the map's own (the land, eroded, with the pad and building sites levelled: the
+     *  flattens before this.baseFlattens), from [baked] (tools/bake-maps.mjs: the same numbers,
+     *  saved) or worked out here; then the lesson's levelled spots (the flattens after) on top.
+     *  Heights in whole centimetres either way (the saved grid's precision): the same ground
+     *  baked or not, so a replay flies on what it was recorded on. */
+    *generateHeightsSteps(baked) {
       const n = this.segs + 1, step = this.size / this.segs;
-      this.step = step;
-      const H = new Float32Array(n * n);
-      for (let j = 0; j < n; j++) {
-        const z = -this.half + j * step;
-        for (let i = 0; i < n; i++) H[j * n + i] = this.rawHeight(-this.half + i * step, z);
-        if (j % 16 === 15) yield;
+      this.step = step; this.n = n;
+      const extra = this.flatten.splice(this.baseFlattens ?? this.flatten.length);
+      this.baked = !!(baked && this._fromBaked(baked)); // (whether it was: the performance readout)
+      if (!this.baked) {
+        const H = new Float32Array(n * n);
+        for (let j = 0; j < n; j++) {
+          const z = -this.half + j * step;
+          for (let i = 0; i < n; i++) H[j * n + i] = this.rawHeight(-this.half + i * step, z);
+          if (j % 16 === 15) yield;
+        }
+        this.H = H;
+        yield* this._erodeSteps();
+        yield* this._meetFar();
+        this._quantize();
       }
-      this.H = H; this.n = n;
-      yield* this._erodeSteps();
-      yield* this._meetFar();
+      this.flatten.push(...extra);
+      this._levelSpots(extra);
       this._smoothWeights();
+    }
+
+    /** The grid's numbers as saved: heights in whole cm, erosion in cm, the mask in 1/255ths. */
+    _quantize() {
+      const H = this.H, E = this.E, M = this.M;
+      for (let k = 0; k < H.length; k++) { H[k] = Math.round(H[k] * 100) / 100; E[k] = Math.round(E[k] * 100) / 100; M[k] = Math.round(M[k] * 255) / 255; }
+    }
+
+    /** What the saved grid was made from (the map, the grid, its levelled spots): a grid saved
+     *  for other spots (the building sites' rules changed) isn't used. */
+    bakeKey() {
+      const f = this.flatten.slice(0, this.baseFlattens ?? this.flatten.length).map((q) => [q.x, q.z, q.r0, q.r1, q.h].map((v) => Math.round(v * 100)).join(','));
+      return [this.id, this.segs, this.size, f.join(';')].join('|');
+    }
+
+    /** The grid from a saved one (Terrain.decodeBaked's arrays); false if it isn't this map's. */
+    _fromBaked(b) {
+      if (b.key !== this.bakeKey() || b.H.length !== this.n * this.n) return false;
+      this.H = b.H; this.E = b.E; this.M = b.M;
+      return true;
+    }
+
+    /** The lesson's levelled spots on the map's grid: the ground eased to each spot's height
+     *  inside it, and left as it is there (no erosion colours, no smooth curve: this.M), as the
+     *  map's own spots are. */
+    _levelSpots(spots) {
+      const n = this.n, H = this.H, E = this.E, M = this.M, step = this.step;
+      for (const f of spots) {
+        const r = f.r1 + 25, i0 = Math.max(0, Math.floor((f.x - r + this.half) / step)), i1 = Math.min(n - 1, Math.ceil((f.x + r + this.half) / step));
+        const j0 = Math.max(0, Math.floor((f.z - r + this.half) / step)), j1 = Math.min(n - 1, Math.ceil((f.z + r + this.half) / step));
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+          const k = j * n + i, d = Math.hypot(-this.half + i * step - f.x, -this.half + j * step - f.z);
+          if (d < f.r1) H[k] = Math.round(lerp(f.h, H[k], smoothstep(f.r0, f.r1, d)) * 100) / 100;
+          const m = smoothstep(f.r1, f.r1 + 25, d);
+          M[k] *= m; E[k] *= m;
+        }
+      }
     }
 
     /** The grid's outer band eased into the far mesh's surface, so the grid ends exactly on it:
@@ -955,6 +1071,10 @@
     // The detailed grid as TILES x TILES meshes sharing its vertex buffers (uploaded once), each
     // with its own index range and bounding sphere, so three.js skips the tiles outside the view:
     // drawn as one mesh, the whole grid (180k-350k triangles) went to the GPU every frame.
+    // Each tile has its triangles at three levels of detail in one index buffer (every vertex,
+    // every 2nd, every 4th: TILE_LOD), one after the other; updateTileLod picks one by distance
+    // with the draw range. The coarser levels keep the tile's rim at every vertex, stitched to
+    // their inner lattice, so tiles at different levels meet without cracks.
     _tiles(grid, material, segs = this.segs) {
       const TILES = 8, n = segs + 1;
       const pos = grid.attributes.position.array;
@@ -963,17 +1083,15 @@
         for (let ti = 0; ti < TILES; ti++) {
           const i0 = Math.floor(ti * segs / TILES), i1 = Math.floor((ti + 1) * segs / TILES);
           const j0 = Math.floor(tj * segs / TILES), j1 = Math.floor((tj + 1) * segs / TILES);
-          const idx = new Uint32Array((i1 - i0) * (j1 - j0) * 6);
-          let k = 0;
-          for (let j = j0; j < j1; j++) {
-            for (let i = i0; i < i1; i++) {
-              const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-              idx[k++] = a; idx[k++] = c; idx[k++] = b; idx[k++] = b; idx[k++] = c; idx[k++] = d;
-            }
-          }
+          const levels = TILE_LOD.map((L) => tileIndices(n, i0, i1, j0, j1, L.stride));
+          const idx = new Uint32Array(levels.reduce((t, l) => t + l.length, 0));
+          const lod = [];
+          let at = 0;
+          for (const l of levels) { idx.set(l, at); lod.push({ start: at, count: l.length }); at += l.length; }
           const g = new THREE.BufferGeometry();
           for (const name of ['position', 'normal', 'color']) g.setAttribute(name, grid.attributes[name]);
           g.setIndex(new THREE.BufferAttribute(idx, 1));
+          g.setDrawRange(lod[0].start, lod[0].count);
           // bounding sphere of this tile only (computeBoundingSphere would cover every vertex)
           let lo = Infinity, hi = -Infinity;
           for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const y = pos[(j * n + i) * 3 + 1]; if (y < lo) lo = y; if (y > hi) hi = y; }
@@ -984,17 +1102,35 @@
           g.boundingBox = new THREE.Box3(new THREE.Vector3(pos[a], lo, pos[a + 2]), new THREE.Vector3(pos[b], hi, pos[b + 2]));
           const m = new THREE.Mesh(g, material);
           m.receiveShadow = true;
+          m.userData.lod = { levels: lod, level: 0 };
           group.add(m);
         }
       }
       return group;
     }
 
+    /** Each tile at the detail its distance from [cam] calls for (TILE_LOD; a few metres of
+     *  hysteresis, so one on a boundary doesn't flicker between two). */
+    updateTileLod(group, cam) {
+      for (const m of group.children) {
+        const L = m.userData.lod;
+        if (!L) continue;
+        const bb = m.geometry.boundingBox;
+        const dx = Math.max(bb.min.x - cam.x, 0, cam.x - bb.max.x), dz = Math.max(bb.min.z - cam.z, 0, cam.z - bb.max.z);
+        const dy = Math.max(bb.min.y - cam.y, 0, cam.y - bb.max.y);
+        const d = Math.hypot(dx, dy, dz);
+        let k = L.level;
+        while (k + 1 < TILE_LOD.length && d > TILE_LOD[k + 1].from + 15) k++;
+        while (k > 0 && d < TILE_LOD[k].from - 15) k--;
+        if (k !== L.level) { L.level = k; m.geometry.setDrawRange(L.levels[k].start, L.levels[k].count); }
+      }
+    }
+
     // Vegetation instances: [{type,x,y,z,s,rot}]
     generateVegetation(quality) {
       const rnd = mulberry32(this.def.seed * 7 + 3);
       const list = [];
-      const spacing = quality === 'low' ? 13 : quality === 'medium' ? 10 : 8.5;
+      const spacing = qualityOf(quality).treeSpacing;
       const lim = this.half - 20;
       for (let z = -lim; z < lim; z += spacing) {
         for (let x = -lim; x < lim; x += spacing) {
@@ -1035,5 +1171,32 @@
     for (;;) { const r = it.next(); if (r.done) return r.value; }
   }
 
-  window.QTerrain = { Terrain, River, MAPS, lin, CITY, cityCell, drain };
+  // A saved grid (tools/bake-maps.mjs; assets/sim/maps/<id>.js): heights as whole cm, each the
+  // step from its left neighbour (a row's first from the row above: small numbers on smooth
+  // ground, which pack well) in an Int16Array; erosion in cm (Int16); the mask in 1/255ths
+  // (Uint8). Each array deflated, then base64.
+  /** The three arrays to save, from a generated Terrain (quantized). */
+  function encodeBaked(T) {
+    const n = T.n, N = n * n, h = new Int16Array(N), e = new Int16Array(N), m = new Uint8Array(N);
+    const cm = (k) => Math.round(T.H[k] * 100);
+    for (let k = 0; k < N; k++) {
+      const d = cm(k) - (k % n ? cm(k - 1) : k ? cm(k - n) : 0);
+      if (d > 32767 || d < -32768) throw new Error('height step too big to save');
+      h[k] = d; e[k] = Math.round(T.E[k] * 100); m[k] = Math.round(T.M[k] * 255);
+    }
+    return { h, e, m };
+  }
+  /** The grid from the saved arrays' bytes (inflated): { key, H, E, M }. */
+  function decodeBaked(key, n, hb, eb, mb) {
+    const N = n * n, h = new Int16Array(hb.buffer, hb.byteOffset, N), e = new Int16Array(eb.buffer, eb.byteOffset, N);
+    const H = new Float32Array(N), E = new Float32Array(N), M = new Float32Array(N);
+    let rowStart = 0, prev = 0;
+    for (let k = 0; k < N; k++) {
+      if (k % n === 0) { rowStart += h[k]; prev = rowStart; } else prev += h[k];
+      H[k] = prev / 100; E[k] = e[k] / 100; M[k] = mb[k] / 255;
+    }
+    return { key, H, E, M };
+  }
+
+  window.QTerrain = { Terrain, River, MAPS, lin, CITY, cityCell, drain, tileIndices, TILE_LOD, QUALITY, qualityOf, encodeBaked, decodeBaked };
 })();

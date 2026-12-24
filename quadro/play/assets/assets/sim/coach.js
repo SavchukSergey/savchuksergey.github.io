@@ -204,7 +204,7 @@
   function analyze(rec, ctx = {}) {
     const s = samples(rec, ctx.from);
     if (s.n < 2) return [];
-    const mode = ctx.mode || 'angle', tricks = TRICKS.includes(ctx.lesson);
+    const mode = ctx.mode || 'angle', tricks = TRICKS.includes(ctx.lesson) || /^practice_/.test(ctx.lesson || '');
     const found = [];
     if (ctx.end === 'crash') for (const c of crashCause(s, ctx)) found.push(Object.assign(c, { w: 10 }));
 
