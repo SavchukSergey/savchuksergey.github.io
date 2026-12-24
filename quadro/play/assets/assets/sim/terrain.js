@@ -555,11 +555,11 @@
    *  logarithmic depth (desktop GPUs only, see main.js tiledGpu); meshStride: the terrain mesh
    *  drawn with every nth vertex; lowShader: the ground's cheaper shader (one sample each, no
    *  bump); fineGrid: the smooth ground's grid near the drone (cells a side); grass: tufts'
-   *  radius (m; 0: none); treeSpacing (m) and treeDist (the farthest drawn, m); minimap (px); groundTex: the ground's photo textures' size (px; 0: none). */
+   *  radius (m; 0: none); treeSpacing (m), treeDist (the farthest drawn as trees, m) and treeEdge (past it, every other one as a few triangles, to there; 0: none); minimap (px); groundTex: the ground's photo textures' size (px; 0: none). */
   const QUALITY = {
-    low:    { dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  minimap: 512, groundTex: 0    },
-    medium: { dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  minimap: 768, groundTex: 512  },
-    high:   { dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, minimap: 768, groundTex: 1024 },
+    low:    { dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  treeEdge: 0,    minimap: 512, groundTex: 0    },
+    medium: { dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  treeEdge: 1500, minimap: 768, groundTex: 512  },
+    high:   { dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, treeEdge: 1500, minimap: 768, groundTex: 1024 },
   };
   /** A quality's settings (an unknown one: high's, as the page defaults to). */
   const qualityOf = (q) => QUALITY[q] || QUALITY.high;

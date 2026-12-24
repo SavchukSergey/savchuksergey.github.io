@@ -581,6 +581,21 @@
     qAirGlow: { value: { x: 0, y: 0, z: 0, w: 0.004 } }, // the sun's glow in it (as the sky's); w: its fall with height (1/m)
     qAirSky: { value: { x: 0.7, y: 0.8, z: 0.9, w: 0 } }, // the sky at the horizon; w: clear air's own haze (1/m), any weather
   };
+  /** Shadows fade out over the outer tenth of the shadow camera's square, rather than stopping
+   *  in a line across the ground where it ends (World.update moves and sizes the square). */
+  (function patchShadowEdge() {
+    const C = THREE.ShaderChunk, ret = 'return mix( 1.0, shadow, shadowIntensity );';
+    const parts = C.shadowmap_pars_fragment.split('float getShadow(');
+    let done = 0;
+    for (let i = 1; i < parts.length; i++) {
+      if (!parts[i].includes(ret)) continue;
+      parts[i] = parts[i].replace(ret, 'vec2 qEdge = abs(shadowCoord.xy * 2.0 - 1.0);\nshadow = mix(shadow, 1.0, smoothstep(0.8, 1.0, max(qEdge.x, qEdge.y)));\n' + ret);
+      done++;
+    }
+    if (done) C.shadowmap_pars_fragment = parts.join('float getShadow(');
+    else console.warn('shadow edge fade: three.js shadow code not as expected (left as it is)');
+  })();
+
   (function patchFog() {
     const C = THREE.ShaderChunk;
     C.fog_pars_vertex = '#ifdef USE_FOG\nvarying float vFogDepth;\nvarying vec3 vFogWorld;\n#endif\n';
@@ -711,6 +726,16 @@
       part(new THREE.CylinderGeometry(0.13, 0.13, 0.9, 4, 1, true), 0x4f7a3a, M(-0.5, 1.9, 0)),
     ]),
   };
+  // The farthest (past treeDist, to treeEdge): one shape a tree, 4-8 triangles, no trunk; every
+  // other tree. Hillsides a kilometre or two off then still show their forest through the haze.
+  // (No shrubs or cacti there: too small to see.)
+  const TREE_EDGE_GEO = {
+    pine: () => merge([part(new THREE.ConeGeometry(2.3, 9.6, 4, 1, true), 0x33602f, M(0, 5.1, 0))]),
+    broad: () => merge([part(new THREE.OctahedronGeometry(2.9, 0), 0x527f32, M(0.35, 5.0, 0.2, 1.05, 0.85, 1))]),
+  };
+
+  // the shadow square (half its side, m) by the height flown over the ground (m): World._shadowReach
+  const SHADOW_REACH = [{ alt: -1e9, half: 70 }, { alt: 30, half: 110 }, { alt: 70, half: 170 }, { alt: 130, half: 250 }];
   const NEAR_TREES = 260; // m from a chunk's centre (chunks are 120 m) to switch to the detailed trees
 
   // collision shapes per tree type (scaled by s)
@@ -891,6 +916,22 @@
       return a;
     }
 
+    /** The light the ground throws back up (the hemisphere light's lower half): the map's own
+     *  ground colour around the pad (green on grass, orange in the canyon), as bright as the one
+     *  brown all maps had (only its hue is the map's). */
+    _groundBounce() {
+      const old = new THREE.Color(0x6b5a40), T = this.terrain, out = [0, 0, 0];
+      let r = 0, g = 0, b = 0, k = 0;
+      for (let z = -600; z <= 600; z += 40) for (let x = -600; x <= 600; x += 40) {
+        if (T.waterAt(x, z) > T.heightAt(x, z)) continue; // (not the lakes)
+        T.colorAt(x, z, T.heightAt(x, z), 0.1, out);
+        r += out[0]; g += out[1]; b += out[2]; k++;
+      }
+      if (!k) return old;
+      const c = new THREE.Color(r / k, g / k, b / k), lum = (q) => 0.2126 * q.r + 0.7152 * q.g + 0.0722 * q.b;
+      return c.multiplyScalar(lum(old) / Math.max(lum(c), 1e-4));
+    }
+
     _setupAtmosphere() {
       const def = this.def, scene = this.scene;
       const a = this.atmos = this._atmosphere();
@@ -951,7 +992,7 @@
       this.sky.renderOrder = 1e9; this.sky.frustumCulled = false;
       scene.add(this.sky);
 
-      const hemi = new THREE.HemisphereLight(a.horizon, new THREE.Color(0x6b5a40).multiplyScalar(Math.min(1, a.hemiI / 1.15)), a.hemiI);
+      const hemi = new THREE.HemisphereLight(a.horizon, this._groundBounce().multiplyScalar(Math.min(1, a.hemiI / 1.15)), a.hemiI);
       scene.add(hemi);
       const sun = this.sun = new THREE.DirectionalLight(a.sunColor, a.sunI);
       sun.position.copy(this.lightDir).multiplyScalar(400);
@@ -1398,6 +1439,7 @@
           cx += t.x; cz += t.z;
         });
         im.castShadow = type !== 'shrub';
+        im.userData.type = type;
         im.computeBoundingSphere();
         // the distant version: this chunk's range in its block, same matrices and colours
         const far = farOf.get(key), lo = far.mesh;
@@ -1421,14 +1463,50 @@
         boxes.get(b).union(c.boundingSphere.getBoundingBox(tmp));
       }
       for (const [b, box] of boxes) b.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+      this._setupEdgeTrees(mat, col, zero);
+    }
+
+    /** The farthest trees (qualityOf().treeEdge, TREE_EDGE_GEO): every other tree of a chunk, in
+     *  meshes per far block, shown for chunks past treeDist (as _showFar does). */
+    _setupEdgeTrees(mat, col, zero) {
+      const Q = qualityOf(this.quality);
+      if (!(Q.treeEdge > Q.treeDist)) return;
+      const blocks = new Map(), geos = {};
+      for (const c of this.treeChunks) {
+        const type = c.userData.type;
+        if (!TREE_EDGE_GEO[type]) continue;
+        const key = c.userData.far.mesh; // (the far blocks: one type each)
+        if (!blocks.has(key)) blocks.set(key, { type, n: 0, chunks: [] });
+        const b = blocks.get(key), n = Math.ceil(c.count / 2);
+        b.chunks.push({ c, start: b.n, n }); b.n += n;
+      }
+      for (const [far, b] of blocks) {
+        if (!geos[b.type]) geos[b.type] = TREE_EDGE_GEO[b.type]();
+        const lo = new THREE.InstancedMesh(geos[b.type], mat, b.n);
+        lo.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        lo.userData.shown = b.n; // (all, as made: each chunk's hidden next)
+        for (const { c, start, n } of b.chunks) {
+          const all = c.instanceMatrix.array, src = new Float32Array(n * 16);
+          for (let i = 0; i < n; i++) {
+            src.set(all.subarray(i * 32, i * 32 + 16), i * 16);
+            c.getColorAt(i * 2, col); lo.setColorAt(start + i, col);
+          }
+          c.userData.edge = { mesh: lo, start, n, on: true, src };
+          this._showTier(c.userData.edge, src, false, zero);
+        }
+        lo.boundingSphere = far.boundingSphere; // (the same trees' block)
+        this.scene.add(lo);
+      }
     }
 
     /** Shows / hides a chunk's trees in its far block (a hidden instance has zero scale). */
-    _showFar(c, on, zero) {
-      const f = c.userData.far;
+    _showFar(c, on, zero) { this._showTier(c.userData.far, c.instanceMatrix.array, on, zero); }
+
+    /** Shows / hides a chunk's range f ({ mesh, start, n, on }) of a block mesh: its matrices from src. */
+    _showTier(f, src, on, zero) {
       if (f.on === on) return;
       f.on = on;
-      const dst = f.mesh.instanceMatrix.array, src = c.instanceMatrix.array;
+      const dst = f.mesh.instanceMatrix.array;
       if (on) dst.set(src.subarray(0, f.n * 16), f.start * 16);
       else for (let i = 0; i < f.n; i++) zero.toArray(dst, (f.start + i) * 16);
       f.mesh.instanceMatrix.needsUpdate = true;
@@ -1437,6 +1515,27 @@
     }
 
     // --------------------------------------------------------------- per frame
+    /** The shadow square's size for the height flown over the ground: 70 m either side low
+     *  down (the shadow map's texels small: sharp), up to 250 m high up (where 70 m left the
+     *  trees around without shadows). In steps, each kept until well past the next (no flicker
+     *  of sharpness about a threshold). */
+    _shadowReach(f) {
+      const sh = this.sun.shadow;
+      if (!this.sun.castShadow || !sh) return;
+      const alt = f.y - this.terrain.heightAt(f.x, f.z);
+      // up a step past its height; down one only 10 m under it
+      let next = this._reach ?? 0;
+      while (next < SHADOW_REACH.length - 1 && alt > SHADOW_REACH[next + 1].alt) next++;
+      while (next > 0 && alt < SHADOW_REACH[next].alt - 10) next--;
+      if (next === this._reach) return;
+      this._reach = next;
+      const r = SHADOW_REACH[next];
+      const cam = sh.camera;
+      cam.left = -r.half; cam.right = r.half; cam.top = r.half; cam.bottom = -r.half;
+      cam.updateProjectionMatrix();
+      this._texel = (cam.right - cam.left) / sh.mapSize.x;
+    }
+
     update(dt, camPos, focus, wind) {
       this.time += dt;
       this.skyMat.uniforms.time.value = this.time;
@@ -1446,6 +1545,7 @@
       // shadow follows the drone, moved in whole shadow-map texels across the light (its camera's
       // right and up axes): edges then rasterise the same each frame instead of crawling
       const f = focus || camPos;
+      this._shadowReach(f);
       if (!this._lx) {
         const L = this.lightDir;
         this._lx = new THREE.Vector3(0, 1, 0).cross(L); // the shadow camera's right...
@@ -1465,12 +1565,14 @@
         u.cam.value.copy(camPos); u.time.value = this.time;
         if (wind) u.fall.value.set(wind.x, -9, wind.z);
       }
-      const maxD = qualityOf(this.quality).treeDist;
+      const maxD = qualityOf(this.quality).treeDist, edgeD = qualityOf(this.quality).treeEdge || 0;
       const zero = this._zeroM || (this._zeroM = new THREE.Matrix4().makeScale(0, 0, 0));
       for (const c of this.treeChunks) {
         const d = Math.hypot(c.userData.center.x - camPos.x, c.userData.center.z - camPos.z);
         c.visible = d < NEAR_TREES;
         this._showFar(c, d >= NEAR_TREES && d < maxD, zero); // (only a change costs anything)
+        const e = c.userData.edge;
+        if (e) this._showTier(e, e.src, d >= maxD && d < edgeD, zero);
       }
       if (this.fine) this.fine.follow(f);
       if (this.grass) this.grass.follow(f, this.time, wind);
