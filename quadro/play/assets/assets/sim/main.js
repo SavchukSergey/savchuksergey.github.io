@@ -205,7 +205,8 @@
       case 'render': state.hidden = !m.v; if (state.hidden) audio.silence(); break;
       case 'sound': audio.setEnabled(!!m.v); break;
       case 'armKey': window.QI18n.armButton = typeof m.v === 'string' && m.v ? m.v.slice(0, 12) : null; break;
-      case 'replay': replayCommand(m); break;
+      case 'replay': replayCommand(m); if (state.demo && Number.isFinite(m.speed)) state.demoSpeed = state.replay.speed; break;
+      case 'demo': if (state.loaded) startDemo(m.v); break;
     }
   }
 
@@ -332,12 +333,85 @@
       return;
     }
     if (r.playing) {
+      // a trick demonstration starts over after a moment at its end
+      if (r.loop && r.t >= r.track.duration) {
+        r.hold = (r.hold || 0) + dt;
+        if (r.hold >= DEMO_HOLD) { r.hold = 0; seekReplay(0); }
+        return;
+      }
       const step = dt * r.speed;
       r.t = Math.min(r.track.duration, r.t + step);
       advanceReplayLesson(r.t);
       applyReplayPose(r.t);
-      if (r.t >= r.track.duration) r.playing = false;
+      if (r.t >= r.track.duration && !r.loop) r.playing = false;
     }
+  }
+
+  // ------------------------------------------------------------------ trick demonstrations
+  // The tricks explainer: a trick's demonstration flight (tricks.js) played over and over as a
+  // replay, above the launch pad, seen from the side, with its path drawn and the drone shown at
+  // a few moments along it. The app reads the replay clock and the sticks from the telemetry.
+  const DEMO_HOLD = 0.8; // s at the end before it starts over
+  const DEMO_CLEAR = 12; // m: the lowest point of the path above the land under it
+  const DEMO_SCALE = 6;  // the drone drawn this much bigger: a 5" quad is a speck from where the whole trick shows
+
+  function startDemo(id) {
+    const f = window.QTricks.fly(id);
+    if (!f) { reportError(window.QI18n.t('unknownId', { id: String(id) }), true); return; }
+    stopDemo();
+    const S = f.rec.stride, D = f.rec.data.slice(), terrain = state.world.terrain, home = state.drone.home;
+    // over the pad, as low as the land under the path allows: the ground in view shows the height
+    let oy = -Infinity;
+    for (let i = 0; i < D.length; i += S) oy = Math.max(oy, terrain.heightAt(home.x + D[i + 1] / 100, home.z + D[i + 3] / 100) + DEMO_CLEAR - D[i + 2] / 100);
+    const ox = Math.round(home.x * 100), oyc = Math.round(oy * 100), oz = Math.round(home.z * 100);
+    // the camera frames the trick itself: the run-up comes in from out of the picture
+    const pts = [], box = new THREE.Box3(), from = (f.steps[1] ? f.steps[1].from : 0) - 0.3, to = f.steps[f.steps.length - 1].from + 0.15;
+    for (let i = 0; i < D.length; i += S) {
+      D[i + 1] += ox; D[i + 2] += oyc; D[i + 3] += oz;
+      const p = new V3(D[i + 1] / 100, D[i + 2] / 100, D[i + 3] / 100);
+      if (i % (S * 3) === 0) pts.push(p); // (every 3rd sample: plenty for a smooth tube)
+      if (D[i] / 1000 >= from && D[i] / 1000 <= to) box.expandByPoint(p);
+    }
+    const rec = { v: f.rec.v, rate: f.rec.rate, stride: S, data: D, preset: 'fpv' };
+    // the path as a tube (a WebGL line is one pixel wide whatever its width)
+    const line = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), pts.length * 2, 0.09, 6, false),
+      new THREE.MeshBasicMaterial({ color: 0xffd34d, transparent: true, opacity: 0.8, fog: false, depthWrite: false }));
+    line.frustumCulled = false; line.isDemoPath = true;
+    state.scene.add(line);
+    const ghosts = f.keys.map((k) => {
+      const g = new window.QReplay.Ghost(state.scene, rec, buildDroneModel);
+      g.model.scale.setScalar(DEMO_SCALE); g.update(k);
+      return g;
+    });
+    state.model.scale.setScalar(DEMO_SCALE);
+    state.demo = { id, line, ghosts, box, steps: f.steps };
+    state.replay = { track: new window.QReplay.Track(rec), t: 0, speed: state.demoSpeed || 1, playing: true, s: window.QReplay.makeSample(), loop: true };
+    state.view = 'chase'; // (the drone drawn; no FPV picture noise)
+    seekReplay(0);
+    // the app highlights the step being flown: when each one starts and ends (s)
+    send({ t: 'demo', id, duration: +f.duration.toFixed(3), steps: f.steps.map((st) => [+st.from.toFixed(3), +st.to.toFixed(3)]) });
+  }
+
+  function stopDemo() {
+    const dm = state.demo;
+    if (!dm) return;
+    state.scene.remove(dm.line); dm.line.geometry.dispose(); dm.line.material.dispose();
+    for (const g of dm.ghosts) g.dispose(state.scene);
+    state.model.scale.setScalar(1);
+    state.demo = null; state.replay = null;
+  }
+
+  /** From the side of the path, far enough to see all of it, swinging slowly round it. */
+  function demoCamera(dt) {
+    const dm = state.demo, c = dm.box.getCenter(tmpV2), size = dm.box.getSize(tmpV);
+    const span = Math.max(size.y, size.z, size.x, 10), tf = Math.tan(25 * DEG); // (fov 50 deg)
+    dm.a = (dm.a || 0) + dt;
+    const yaw = 0.35 * Math.sin(dm.a * 0.25), dist = 1.3 * Math.max(Math.max(size.y, 6) / (2 * tf), Math.max(size.z, size.x, 6) / (2 * tf * camera.aspect)) + 2;
+    const cx = c.x + Math.cos(yaw) * dist, cz = c.z + Math.sin(yaw) * dist;
+    const g = state.world.terrain.heightAt(cx, cz) + 2;
+    camera.position.set(cx, Math.max(g, c.y + span * 0.15), cz);
+    camera.lookAt(c);
+    camera.fov = 50;
   }
 
   function nextView() { return state.view === 'fpv' ? 'chase' : state.view === 'chase' ? 'los' : 'fpv'; }
@@ -361,6 +435,7 @@
     state.camSmooth.set(0, 0, 0);
     state.airborne = false; state.airT = 0; state.gndT = 0; state.attemptT = 0; state.attemptOn = false;
     state.recorder.reset(); state.coachFrom = 0; state.coachCrashed = false;
+    if (state.tricks) state.tricks.reset();
     if (state.replay) seekReplay(0);
     send({ t: 'event', e: 'reset' });
   }
@@ -481,6 +556,7 @@
           state.replay = { track, t: 0, speed: 1, playing: false, s: window.QReplay.makeSample() };
           seekReplay(0);
         }
+        if (m.demo) { state.demoSpeed = Number.isFinite(m.speed) && m.speed > 0 ? Math.min(1, m.speed) : 1; startDemo(m.demo); }
         progress(window.QI18n.t('loadGraphics'), 0.72);
         await yieldUi();
         let tc = performance.now();
@@ -594,6 +670,7 @@
       camera.lookAt(d.home.x - sx * 30, d.pos.y, d.home.z - cz * 30);
       camera.fov = 60;
     }
+    if (state.demo) demoCamera(dt);
     camera.updateProjectionMatrix();
   }
 
@@ -680,8 +757,20 @@ load ms  ${perf.load}` : '');
     return (b + 360) % 360;
   }
 
+  /** Tricks are named as they are flown, in any flight (lessons.js TrickDetector; the app shows
+   *  the name). Not in the acro tricks lesson, which counts them itself, nor in GPS mode, which
+   *  can't fly them; not in a replay. */
+  function trickTick(d) {
+    if (state.replay || state.lesson.id === 'acro_tricks') return;
+    const det = state.tricks || (state.tricks = new window.QLessons.TrickDetector());
+    if (d.mode === 'beginner' || !d.armed || d.crashed) { det.reset(); return; }
+    const t = det.update(LESSON_DT, d);
+    if (t) send({ t: 'event', e: 'trick', msg: t });
+  }
+
   /** One lesson tick (live). Completion and failure are reported the moment they happen. */
   function lessonTick(d, now) {
+    trickTick(d);
     const st = state.lesson.tick(LESSON_DT, d);
     if (!st) return;
     state.lst = st;
@@ -874,7 +963,7 @@ load ms  ${perf.load}` : '');
     }, 16);
     load({ map: params.get('map') || 'hills', lesson: params.get('lesson') || 'free', quality: params.get('q') || 'high', perf: params.get('perf') === '1',
       cfg: { preset: params.get('preset') || 'fpv', mode: params.get('mode') || 'angle', wind: 3, windDir: 325, turbulence: 0.5 }, view: params.get('view') || 'fpv',
-      time: params.get('time') || 'noon', weather: params.get('weather') || 'clear' });
+      time: params.get('time') || 'noon', weather: params.get('weather') || 'clear', demo: params.get('demo') || undefined });
   } else {
     send({ t: 'ready' });
   }
