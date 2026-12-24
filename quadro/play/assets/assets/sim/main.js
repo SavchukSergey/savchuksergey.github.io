@@ -374,6 +374,7 @@
     const items = C.analyze(state.recorder.toJSON(), {
       from: end === 'done' ? 0 : state.coachFrom, end, mode: d.mode, lesson: state.lesson.id, crashKind: d.crashKind,
       crashed: end === 'done' && !!state.coachCrashed, // a drone lost earlier in this attempt
+      power: d.soc <= 0 ? 'flat' : d.forceLand ? 'critical' : d.fail.motor >= 0 ? 'motor' : undefined,
     });
     state.coachFrom = state.attemptT;
     send({ t: 'coach', end, items: items.map((f) => ({ id: f.id, at: +f.at.toFixed(2), text: C.text(f) })) });

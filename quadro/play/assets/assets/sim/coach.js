@@ -7,7 +7,8 @@
 // analyze(rec, ctx) -> [{id, at, n?, params}], at most MAX_TIPS, the most useful first.
 //   rec: a Recorder's toJSON() (or {data, stride});
 //   ctx: { from (s, attempt clock: the part of the flight to read), mode, lesson, end ('crash' |
-//          'land' | 'done'), crashKind }
+//          'land' | 'done'), crashKind, power ('flat': the battery ran out, 'critical': it was
+//          landing itself on a critical battery, 'motor': a motor failed; at the crash) }
 // text(finding) -> the advice in the simulator's language (i18n.js, keys coach_*).
 (function () {
   'use strict';
@@ -165,6 +166,10 @@
   function crashCause(s, ctx) {
     if (s.n < 3) return [];
     const i = s.n - 1, at = s.t[i];
+    // no power, or the drone landing itself: the sticks could not have saved it, the battery was the mistake
+    if (ctx.power === 'flat') return [{ id: 'crashBattery', at, params: {} }];
+    if (ctx.power === 'critical') return [{ id: 'crashBatteryLand', at, params: {} }];
+    if (ctx.power === 'motor') return [];
     // the autopilot was flying in the last second: the pilot did not lead it there
     for (let k = i; k >= 0 && at - s.t[k] <= 1; k--) if (s.auto[k]) return [];
     // the speed coming in: the fastest of the last 0.3 s (the final sample is the stop itself)
