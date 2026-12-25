@@ -11,15 +11,19 @@
   const V3 = THREE.Vector3;
   const STRIDE = 17, STRIDE_NO_FLAGS = 16;
   const FLAG_GROUND = 1, FLAG_FAILSAFE = 8, RTH_SHIFT = 1; // bits 1-2: RTH phase (0 none, 1-3)
+  // armed, and that the recording says so at all (FLAG_ARM_KNOWN): older recordings with flags
+  // lack both, and their replays still guess it from the motors
+  const FLAG_ARMED = 16, FLAG_ARM_KNOWN = 32;
   const RTH_PHASES = ['climb', 'return', 'land'];
   function flagsOf(d) {
     const rth = d.rth ? RTH_PHASES.indexOf(d.rth.phase) + 1 : 0;
-    return (d.onGround ? FLAG_GROUND : 0) | (rth << RTH_SHIFT) | (d.failsafe ? FLAG_FAILSAFE : 0);
+    return (d.onGround ? FLAG_GROUND : 0) | (rth << RTH_SHIFT) | (d.failsafe ? FLAG_FAILSAFE : 0) | (d.armed ? FLAG_ARMED : 0) | FLAG_ARM_KNOWN;
   }
   const RATE = 20;                 // samples per second (at first: halved each time the recording fills up)
   const MAX_SAMPLES = 20 * 60 * 10; // 10 minutes at the full rate
   const JUMP_MS = 10;              // samples closer than this are the two ends of a jump (a respawn)
   const MAX_DURATION = 3 * 3600;   // s: longer than any attempt; guards against corrupt times
+  const MAX_VALUE = 1e8;           // any stored number (cm, ms, 1e-4 units): guards against absurd ones
 
   class Recorder {
     constructor() { this.reset(); }
@@ -74,7 +78,9 @@
       // (e.g. 2^31 ms) would otherwise make a seek re-run the lesson for 1e8 ticks.
       const n = Math.floor(data.length / stride);
       if (n > MAX_SAMPLES + 1) throw new Error(window.QI18n.t('replayLong'));
-      for (let i = 0; i < n * stride; i++) if (!Number.isInteger(data[i])) throw new Error(window.QI18n.t('replayCorrupt'));
+      // (and within reason: positions are cm on maps a few km wide; 1e300 is an integer too, and
+      // put the camera at 1e298)
+      for (let i = 0; i < n * stride; i++) if (!Number.isInteger(data[i]) || Math.abs(data[i]) > MAX_VALUE) throw new Error(window.QI18n.t('replayCorrupt'));
       for (let i = 1; i < n; i++) if (data[i * stride] < data[(i - 1) * stride]) throw new Error(window.QI18n.t('replayCorrupt'));
       if (n && (data[0] < 0 || data[(n - 1) * stride] > MAX_DURATION * 1000)) throw new Error(window.QI18n.t('replayCorrupt'));
       this.data = data;
@@ -124,9 +130,14 @@
 
   function makeSample() { return { pos: new V3(), q: new THREE.Quaternion(), vel: new V3(), w: new V3(), inp: [0, 0, 0, 0], mot: [0, 0, 0, 0], flags: -1 }; }
 
-  /** Puts recorded flags (Track.sample's `flags`) back on a drone; false if there are none. */
+  /** Whether recorded [flags] carry the armed state. */
+  const armKnown = (flags) => flags >= 0 && (flags & FLAG_ARM_KNOWN) !== 0;
+
+  /** Puts recorded flags (Track.sample's `flags`) back on a drone; false if there are none.
+   *  (The armed state too where they carry it: armKnown.) */
   function applyFlags(d, flags) {
     if (!(flags >= 0)) return false;
+    if (armKnown(flags)) d.armed = (flags & FLAG_ARMED) !== 0;
     d.onGround = (flags & FLAG_GROUND) !== 0;
     d.failsafe = (flags & FLAG_FAILSAFE) !== 0;
     const phase = RTH_PHASES[((flags >> RTH_SHIFT) & 3) - 1];
@@ -184,5 +195,5 @@
     }
   }
 
-  window.QReplay = { Recorder, Track, Ghost, makeSample, animateProps, applyFlags, flagsOf, STRIDE, RATE };
+  window.QReplay = { Recorder, Track, Ghost, makeSample, animateProps, applyFlags, armKnown, flagsOf, STRIDE, RATE };
 })();

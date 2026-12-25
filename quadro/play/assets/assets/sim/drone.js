@@ -782,7 +782,9 @@
       const sinA = Math.hypot(u.x, u.z), ang = Math.atan2(sinA, u.y);
       const g = this.p.angleP * (sinA > 1e-9 ? ang / sinA : 1);
       const mr = maxRate * DEG;
-      out.set(clamp(u.z * g, -mr, mr), 0, clamp(-u.x * g, -mr, mr));
+      // exactly upside down the axis is undefined (u.x = u.z = 0): roll out about x
+      if (sinA <= 1e-9 && u.y < 0) out.set(clamp(this.p.angleP * Math.PI, -mr, mr), 0, 0);
+      else out.set(clamp(u.z * g, -mr, mr), 0, clamp(-u.x * g, -mr, mr));
     }
 
     /** Link range (m): the preset's, but the signal is lost before the edge of the world (DJI links
@@ -798,6 +800,7 @@
      *  dt is capped at Drone.MAX_DT: a huge or corrupt one would block the thread for seconds. */
     step(dt, inp) {
       if (!(dt > 0)) return;
+      if (!inp) inp = Drone.NO_INPUT; // (a missing input: sticks centred, throttle down)
       dt = Math.min(dt, Drone.MAX_DT);
       // a stick that isn't a finite number (NaN, a missing field) is centred: one bad value would
       // turn the drone's state into NaN for good
@@ -969,6 +972,7 @@
       const pts = Drone.CONTACTS, tops = world.solidTopAt ? world : null;
       const n = this._n;
       let sunk = 0; // the deepest contact past TUNING.maxContactDepth: pushed out, not sprung
+      const sunkN = this._sunkN || (this._sunkN = new THREE.Vector3());
       for (let k = 0; k < pts.length; k++) {
         const c = pts[k];
         const rw = this._r.set(c[0] * p.arm * 1.15, c[1], c[2] * p.arm * 1.15).applyQuaternion(this.q);
@@ -991,7 +995,17 @@
         if (on === 'roof') this._onTop[k] = 1;
         // deeper than any landing goes (a jump in a surface, a teleport): out by position, as the
         // obstacles push; a spring that deep would fire the drone off at hundreds of m/s
-        if (depth > TUNING.maxContactDepth) { sunk = Math.max(sunk, depth); this._anchor[k] = null; continue; }
+        // It is still a contact for the crash checks: into a steep face at speed a point sinks past
+        // the depth in one step, and pushed straight up it rode up cliffs without a crash.
+        if (depth > TUNING.maxContactDepth) {
+          this._anchor[k] = null;
+          if (on === 'roof') n.set(0, 1, 0); else terrain.normalAt(px, pz, n);
+          const vn = this.vel.x * n.x + this.vel.y * n.y + this.vel.z * n.z;
+          if (-vn > impact) { impact = -vn; impactOn = on; }
+          if (on === 'ground' && n.y < TUNING.steepFaceNy && -vn > faceHit) faceHit = -vn;
+          if (depth > sunk) { sunk = depth; sunkN.copy(n); }
+          continue;
+        }
         this.onGround = true;
         if (on === 'roof') n.set(0, 1, 0); else terrain.normalAt(px, pz, n);
         // point velocity = v + w_world x r
@@ -1089,7 +1103,14 @@
         this.pos.x += hit.nx * hit.depth; this.pos.y += hit.ny * hit.depth; this.pos.z += hit.nz * hit.depth;
       }
 
-      if (sunk > 0) { this.pos.y += sunk; if (this.vel.y < 0) this.vel.y = 0; }
+      // out along the surface's normal (a vertical depth d is d * ny from a plane: off a cliff
+      // face that is sideways, not up it), and no velocity into the surface
+      if (sunk > 0) {
+        const ny = Math.max(sunkN.y, 0.05), out = sunk * ny;
+        this.pos.x += sunkN.x * out; this.pos.y += sunkN.y * out; this.pos.z += sunkN.z * out;
+        const vn = this.vel.x * sunkN.x + this.vel.y * sunkN.y + this.vel.z * sunkN.z;
+        if (vn < 0) { this.vel.x -= vn * sunkN.x; this.vel.y -= vn * sunkN.y; this.vel.z -= vn * sunkN.z; }
+      }
 
       // ---- integrate translational
       this.vel.addScaledVector(Fw, dt / mass);
@@ -1150,6 +1171,7 @@
   /** A bleed-off of k per 2 ms step, for a step of dt: the same per second whatever the frame rate
    *  (a frame's steps are dt / ceil(dt / STEP), 1-2 ms; a flat k per step decayed up to 2x faster). */
   function perStep(k, dt) { return Math.pow(k, dt / Drone.STEP); }
+  Drone.NO_INPUT = Object.freeze({ roll: 0, pitch: 0, yaw: 0, throttle: 0 });
   Drone.MAX_DT = 0.25; // the longest a single step() call advances (125 physics steps)
   // contact points: [x factor, y offset, z factor, isTop]
   Drone.CONTACTS = [[1, -0.035, 1, 0], [1, -0.035, -1, 0], [-1, -0.035, 1, 0], [-1, -0.035, -1, 0], [0, -0.04, 0, 0], [0, 0.05, 0, 1]];

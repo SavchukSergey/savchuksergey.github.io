@@ -6,7 +6,7 @@
     "background_color": "#0B1118",
     "theme_color": "#111A24",
     "description": "Learn to fly a drone: a 3D quadcopter flight trainer with lessons, ring courses and replays.",
-    "orientation": "portrait-primary",
+    "orientation": "landscape",
     "prefer_related_applications": false,
     "icons": [
         {

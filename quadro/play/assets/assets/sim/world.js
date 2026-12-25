@@ -305,19 +305,34 @@
       oa = step(abs(vec3(0.0, 1.0, 2.0) - L), vec3(0.5)); ob = step(abs(vec3(3.0, 4.0, 5.0) - L), vec3(0.5));
       return m;
     }
+    // grass and sand from 50 m out (qGFar): the photo 3.7 times larger and turned 37 degrees.
+    // Their 15 / 30 m repeat lined up into a grid across a field seen from afar (close up it
+    // doesn't show; farther, the larger one's detail is below a pixel anyway).
+    vec4 qGTopRead(highp sampler2DArray t, vec2 xz, float L, float k, float far) {
+      bool two = far > 0.01 && (L == 0.0 || L == 3.0);
+      float f = two ? (far > 0.99 ? 1.0 : far) : 0.0;
+      vec4 a = vec4(0.0), b = vec4(0.0);
+      if (f < 1.0) a = texture(t, vec3(xz * k, L));
+      if (two) b = texture(t, vec3(mat2(0.799, -0.602, 0.602, 0.799) * xz * (k * 0.27), L));
+      return mix(a, b, f);
+    }
+    float qGFar;
     // layer L (its scale k): from above, or on a slope from the side it faces more (one read, not
-    // two), or on a wall from that side alone
+    // two), or on a wall from that side alone. (No early returns: the reads in branches then
+    // compile cleanly everywhere.)
     vec4 qGS(highp sampler2DArray t, vec3 p, vec3 n, float L, float k, float side) {
-      if (side < 0.01) return texture(t, vec3(p.xz * k, L));
-      vec4 sd = texture(t, vec3((abs(n.x) > abs(n.z) ? p.zy : p.xy) * k, L));
-      if (side > 0.99) return sd;
-      return mix(texture(t, vec3(p.xz * k, L)), sd, side);
+      float f = side < 0.01 ? 0.0 : side > 0.99 ? 1.0 : side;
+      vec4 top = vec4(0.0), sd = vec4(0.0);
+      if (f < 1.0) top = qGTopRead(t, p.xz, L, k, qGFar);
+      if (f > 0.0) sd = texture(t, vec3((abs(n.x) > abs(n.z) ? p.zy : p.xy) * k, L));
+      return mix(top, sd, f);
     }
     vec3 qGroundTex(vec3 p, vec3 n, float steep, float dist, out vec3 nrm) {
       nrm = n;
       // none beyond 2.2 km: there the photos' mipmaps average to no change anyway
       float qFar = smoothstep(1200.0, 2200.0, dist);
       if (qFar > 0.999) return vec3(1.0);
+      qGFar = smoothstep(50.0, 130.0, dist);
       vec3 A = vec3(vGW0.xy, max(vGW0.z, steep * 1.5)), B = vGW1, oa, ob;
       float La, Lb, Lc;
       float wa = qGTop(A, B, La, oa, ob);
@@ -337,10 +352,21 @@
       if (dist < 160.0) { // (farther the bumps are below a pixel: their mipmaps flat anyway)
         // the strongest type's bumps only (one read); the photos' rows run down from the top,
         // so their green (up the image) is towards -z
-        vec2 t = (qGS(tGroundN, p, n, La, ka, 0.0).xy * 2.0 - 1.0) * wa;
+        vec2 t = (texture(tGroundN, vec3(p.xz * ka, La)).xy * 2.0 - 1.0) * wa * (La == 0.0 || La == 3.0 ? 1.0 - qGFar : 1.0); // (the larger read's bumps: below a pixel)
         nrm = normalize(n + vec3(t.x, 0.0, -t.y));
       }
       return mix(vec3(1.0), col * 2.0, qGAmt * (1.0 - qFar));
+    }
+  `;
+
+  /** The coarse ground's vertices eased into the next coarser level's shape as they get far
+   *  (Terrain's TILE_MORPH, morphHeights), so a tile switching level changes nothing seen. */
+  const TILE_MORPH_GLSL = `
+    attribute vec2 qMorph;   // the vertex's height on level 1's triangles, on level 2's
+    uniform vec4 qMorphD;    // into level 1 from .x to .y m from the camera; into level 2: .z to .w
+    void qMorphTo(inout vec3 p) {
+      float d = distance((modelMatrix * vec4(p, 1.0)).xyz, cameraPosition);
+      p.y = mix(mix(p.y, qMorph.x, smoothstep(qMorphD.x, qMorphD.y, d)), qMorph.y, smoothstep(qMorphD.z, qMorphD.w, d));
     }
   `;
 
@@ -682,20 +708,64 @@
     return geo;
   }
 
+  /** Foliage shading in its vertex colours (each face its own): darker low in the crown and
+   *  inside it, lighter at its top and outer tips (the light a real crown lets through), and a
+   *  little from face to face (leaves and needles, not one painted colour). */
+  function leafy(g, seed, dark = 0.58) {
+    const p = g.attributes.position.array, c = g.attributes.color.array, r = mulberry32(seed);
+    let y0 = Infinity, y1 = -Infinity, cx = 0, cz = 0;
+    const n = p.length / 3;
+    for (let i = 0; i < n; i++) { y0 = Math.min(y0, p[i * 3 + 1]); y1 = Math.max(y1, p[i * 3 + 1]); cx += p[i * 3]; cz += p[i * 3 + 2]; }
+    cx /= n; cz /= n;
+    let rad = 1e-6;
+    for (let i = 0; i < n; i++) rad = Math.max(rad, Math.hypot(p[i * 3] - cx, p[i * 3 + 2] - cz));
+    for (let f = 0; f < n; f += 3) {
+      let y = 0, d = 0;
+      for (let v = f; v < f + 3; v++) { y += p[v * 3 + 1]; d += Math.hypot(p[v * 3] - cx, p[v * 3 + 2] - cz); }
+      const t = (y / 3 - y0) / Math.max(y1 - y0, 1e-6), out = d / 3 / rad;
+      // a face turned down (a tier's underside) gets only the ground's bounce light: lifted a
+      // little, or the tiers show black bands
+      const ux = p[f * 3 + 3] - p[f * 3], uy = p[f * 3 + 4] - p[f * 3 + 1], uz = p[f * 3 + 5] - p[f * 3 + 2];
+      const vx = p[f * 3 + 6] - p[f * 3], vy = p[f * 3 + 7] - p[f * 3 + 1], vz = p[f * 3 + 8] - p[f * 3 + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const down = Math.max(0, -ny / (Math.hypot(nx, ny, nz) || 1));
+      const k = (dark + (1 - dark) * (0.55 * t + 0.45 * out)) * (0.9 + 0.2 * r()) * 1.12 * (1 + 0.8 * down);
+      for (let v = f; v < f + 3; v++) for (let q = 0; q < 3; q++) c[v * 3 + q] *= k;
+    }
+    return g;
+  }
+  /** A pine's tier: a cone, its rim ragged (branches), turned at random. */
+  const tier = (r, h, segs, y, seed, hex) => {
+    const rnd = mulberry32(seed);
+    const g = jitter(new THREE.ConeGeometry(r, h, segs, 1), r * 0.32, seed);
+    return leafy(part(g, hex, M(0, y, 0, 1, 1, 1, rnd() * Math.PI * 2)), seed + 1);
+  };
+  const blob = (r, detail, x, y, z, seed, hex, sy = 0.85) =>
+    leafy(part(jitter(new THREE.IcosahedronGeometry(r, detail), r * 0.3, seed), hex, M(x, y, z, 1, sy, 1)), seed + 1);
+  // (open-ended: the foot is in the ground and the top inside the crown)
+  const trunk = (r0, r1, h, hex) => leafy(part(new THREE.CylinderGeometry(r0, r1, h, 6, 1, true), hex, M(0, h / 2, 0)), 3, 0.7);
+
+  // (within TREE_SHAPE's sizes: what the drone collides with)
   const TREE_GEO = {
     pine: () => merge([
-      part(new THREE.CylinderGeometry(0.16, 0.28, 2.6, 6), 0x5a3d26, M(0, 1.3, 0)),
-      part(new THREE.ConeGeometry(2.3, 4.2, 9), 0x2f5a2c, M(0, 4.0, 0)),
-      part(new THREE.ConeGeometry(1.8, 3.6, 9), 0x356630, M(0, 6.2, 0)),
-      part(new THREE.ConeGeometry(1.2, 3.0, 8), 0x3b6e34, M(0, 8.4, 0)),
+      trunk(0.14, 0.28, 3.0, 0x5a3d26),
+      tier(2.3, 3.0, 8, 3.3, 11, 0x2c552a),
+      tier(1.95, 2.7, 8, 4.7, 12, 0x305b2d),
+      tier(1.6, 2.4, 8, 6.1, 13, 0x346230),
+      tier(1.2, 2.1, 7, 7.4, 14, 0x386833),
+      tier(0.75, 2.4, 6, 8.7, 15, 0x3c6e36),
     ]),
     broad: () => merge([
-      part(new THREE.CylinderGeometry(0.2, 0.34, 3.4, 6), 0x5e4630, M(0, 1.7, 0)),
-      part(jitter(new THREE.IcosahedronGeometry(2.6, 1), 0.7, 3), 0x4d7a2f, M(0, 5.2, 0, 1, 0.85, 1)),
-      part(jitter(new THREE.IcosahedronGeometry(1.7, 1), 0.5, 5), 0x5a8a36, M(1.2, 4.4, 0.6, 1, 0.85, 1)),
+      trunk(0.2, 0.34, 3.6, 0x5e4630),
+      leafy(part(new THREE.CylinderGeometry(0.07, 0.12, 1.8, 5, 1, true), 0x5e4630, new THREE.Matrix4().makeRotationZ(-0.9).setPosition(0.6, 3.6, 0.15)), 4, 0.7),
+      leafy(part(new THREE.CylinderGeometry(0.07, 0.12, 1.6, 5, 1, true), 0x5e4630, new THREE.Matrix4().makeRotationX(0.85).setPosition(-0.1, 3.7, -0.55)), 5, 0.7),
+      blob(2.3, 1, 0, 5.3, 0, 21, 0x4b782e),
+      blob(1.6, 0, 1.3, 4.6, 0.5, 22, 0x568634),
+      blob(1.5, 0, -1.1, 4.9, -0.8, 23, 0x4f7f30),
+      blob(1.3, 0, 0.2, 6.2, -0.3, 24, 0x5b8c38),
     ]),
     shrub: () => merge([
-      part(jitter(new THREE.IcosahedronGeometry(0.75, 1), 0.3, 7), 0x7d7f45, M(0, 0.45, 0, 1.2, 0.7, 1.2)),
+      blob(0.75, 1, 0, 0.45, 0, 7, 0x7d7f45, 0.7),
     ]),
     cactus: () => merge([
       part(new THREE.CylinderGeometry(0.24, 0.27, 3.2, 8), 0x4f7a3a, M(0, 1.6, 0)),
@@ -711,11 +781,11 @@
   const TREE_FAR_GEO = {
     pine: () => merge([
       part(new THREE.CylinderGeometry(0.2, 0.28, 2.6, 4, 1, true), 0x5a3d26, M(0, 1.3, 0)),
-      part(new THREE.ConeGeometry(2.3, 8.6, 6, 1, true), 0x33602f, M(0, 5.6, 0)),
+      leafy(part(new THREE.ConeGeometry(2.3, 8.6, 6, 1, true), 0x33602f, M(0, 5.6, 0)), 31, 0.7),
     ]),
     broad: () => merge([
       part(new THREE.CylinderGeometry(0.25, 0.34, 3.4, 4, 1, true), 0x5e4630, M(0, 1.7, 0)),
-      part(new THREE.IcosahedronGeometry(2.9, 0), 0x527f32, M(0.35, 5.0, 0.2, 1.05, 0.85, 1)),
+      leafy(part(new THREE.IcosahedronGeometry(2.9, 0), 0x527f32, M(0.35, 5.0, 0.2, 1.05, 0.85, 1)), 32, 0.7),
     ]),
     shrub: () => merge([
       part(new THREE.OctahedronGeometry(0.8, 0), 0x7d7f45, M(0, 0.45, 0, 1.2, 0.7, 1.2)),
@@ -1138,8 +1208,9 @@
         sh.uniforms.qRockAmt = { value: rockAmt };
         // (no fine mesh: a hole of no size)
         Object.assign(sh.uniforms, F ? F.uniforms : { qFine: { value: new THREE.Vector4(0, 0, -1, 0) } });
+        if (!fine) sh.uniforms.qMorphD = { value: new THREE.Vector4(...window.QTerrain.TILE_MORPH) };
         let vs = sh.vertexShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\n' + (fine ? FINE_GROUND_GLSL : '') + (G ? GROUND_TEX_VERT_GLSL : ''));
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\n' + (fine ? FINE_GROUND_GLSL : TILE_MORPH_GLSL) + (G ? GROUND_TEX_VERT_GLSL : ''));
         if (fine) {
           vs = vs
             .replace('#include <color_vertex>', '#include <color_vertex>\nvec3 qFP, qFN, qFC; qFineGround(position.xz, qFP, qFN, qFC); vColor.rgb = qFC;')
@@ -1148,7 +1219,7 @@
         }
         const start = fine ? 'vec3 transformed = qFP;' : '#include <begin_vertex>';
         sh.vertexShader = vs
-          .replace(start, start + '\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);' + (G ? '\nqGroundWeights(vColor.rgb);' : ''));
+          .replace(start, start + (fine ? '' : '\nqMorphTo(transformed);') + '\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);' + (G ? '\nqGroundWeights(vColor.rgb);' : ''));
         sh.fragmentShader = sh.fragmentShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\nuniform vec4 qFine;\n' + NOISE_TEX_GLSL + TERRAIN_DETAIL_GLSL + (G ? GROUND_TEX_FRAG_GLSL : ''))
           .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
@@ -1391,6 +1462,24 @@
       const chunk = 120, half = this.terrain.half;
       const byKey = new Map();
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
+      // the crowns sway in the wind, each tree in its own time (more with height; the foot still)
+      this._treeSway = { value: new THREE.Vector4(0, 0, 0, 0) }; // time, wind x, wind z (m/s)
+      mat.customProgramCacheKey = () => 'trees';
+      mat.onBeforeCompile = (sh) => {
+        sh.uniforms.qSway = this._treeSway;
+        sh.vertexShader = sh.vertexShader
+          .replace('#include <common>', '#include <common>\nuniform vec4 qSway;')
+          .replace('#include <begin_vertex>', `#include <begin_vertex>
+            #ifdef USE_INSTANCING
+            {
+              float qPh = dot(instanceMatrix[3].xz, vec2(0.37, 0.53));
+              float qB = max(position.y - 1.2, 0.0) * 0.12; qB *= qB;
+              float qW = 0.06 + min(length(qSway.yz), 12.0) * 0.012;
+              transformed.x += (sin(qSway.x * 1.3 + qPh) * qW + qSway.y * 0.006) * qB;
+              transformed.z += (sin(qSway.x * 1.07 + qPh * 1.7) * qW + qSway.z * 0.006) * qB;
+            }
+            #endif`);
+      };
       const geos = {}, farGeos = {};
       const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
       const col = new THREE.Color();
@@ -1574,6 +1663,7 @@
         const e = c.userData.edge;
         if (e) this._showTier(e, e.src, d >= maxD && d < edgeD, zero);
       }
+      if (this._treeSway) { const v = this._treeSway.value; v.x = this.time; if (wind) { v.y = wind.x; v.z = wind.z; } }
       if (this.fine) this.fine.follow(f);
       if (this.grass) this.grass.follow(f, this.time, wind);
       for (const o of this.dynamic) o.update(dt, this.time);

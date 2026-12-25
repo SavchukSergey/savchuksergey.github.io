@@ -334,7 +334,8 @@
       d.onGround = d.agl < 0.12 && Math.abs(d.vel.y) < 0.3;
       d.rth = null; d.failsafe = false;
     }
-    d.armed = t < r.track.duration || d.motor.some((v) => v > 0.06);
+    // (an older recording: armed until its end or while the props turn; a disarm didn't show)
+    if (!window.QReplay.armKnown(s.flags)) d.armed = t < r.track.duration || d.motor.some((v) => v > 0.06);
     d.crashed = false;
     state.input.roll = s.inp[0]; state.input.pitch = s.inp[1]; state.input.yaw = s.inp[2]; state.input.throttle = s.inp[3];
     state.attemptT = t;

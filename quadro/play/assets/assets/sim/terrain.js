@@ -569,48 +569,74 @@
   // to the tile's box). Out there a cell is a few pixels across; every 4th vertex still makes it
   // 1/7 of the far mesh's.
   const TILE_LOD = [{ stride: 1, from: 0 }, { stride: 2, from: 350 }, { stride: 4, from: 800 }];
+  // (updateTileLod switches a tile 15 m either side of its level's distance: the ground has
+  // turned into the coarser level's shape by then, TILE_MORPH)
+  const TILE_HYST = 15;
+  /** Where the ground eases into the next coarser level's shape (World's terrain shader, by each
+   *  vertex's distance from the camera): [start, end] before level 1, before level 2. Done 5 m
+   *  before the nearest a tile can switch (TILE_HYST): the switch then changes nothing seen
+   *  (a lake's shore, the hills' outline: no jump). */
+  const TILE_MORPH = [TILE_LOD[1].from - TILE_HYST - 105, TILE_LOD[1].from - TILE_HYST - 5, TILE_LOD[2].from - TILE_HYST - 125, TILE_LOD[2].from - TILE_HYST - 5];
+
+  /** Where tile [t] of [tiles] starts (cells): on a multiple of the coarsest stride (the last
+   *  one ends at the grid's edge). */
+  function tileEdge(t, segs, tiles) {
+    const S = TILE_LOD[TILE_LOD.length - 1].stride;
+    return t >= tiles ? segs : Math.min(segs, Math.round(t * segs / tiles / S) * S);
+  }
+
+  /** Each grid vertex's height on the next two coarser levels' triangles (the shapes the
+   *  shader eases into: TILE_MORPH), from the levels' own index lists: [h on level 1, h on
+   *  level 2] per vertex (its own height where a level keeps it). */
+  function morphHeights(pos, n, tiles) {
+    const out = new Float32Array((pos.length / 3) * 2);
+    for (let k = 0; k < out.length / 2; k++) out[k * 2] = out[k * 2 + 1] = pos[k * 3 + 1];
+    for (const levels of tiles) {
+      for (let L = 1; L <= 2; L++) {
+        const idx = levels[L];
+        for (let t = 0; t < idx.length; t += 3) {
+          const A = idx[t], B = idx[t + 1], C = idx[t + 2];
+          const ax = A % n, az = (A - ax) / n, bx = B % n, bz = (B - bx) / n, cx = C % n, cz = (C - cx) / n;
+          const ha = pos[A * 3 + 1], hb = pos[B * 3 + 1], hc = pos[C * 3 + 1];
+          const det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+          if (!det) continue;
+          const x0 = Math.min(ax, bx, cx), x1 = Math.max(ax, bx, cx), z0 = Math.min(az, bz, cz), z1 = Math.max(az, bz, cz);
+          for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+            const wa = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / det;
+            const wb = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / det;
+            const wc = 1 - wa - wb;
+            if (wa < -1e-9 || wb < -1e-9 || wc < -1e-9) continue;
+            out[(z * n + x) * 2 + L - 1] = wa * ha + wb * hb + wc * hc;
+          }
+        }
+      }
+    }
+    return out;
+  }
 
   /** A tile's triangles (grid of [n] vertices a side, cells i0..i1 x j0..j1) using every
-   *  [stride]th vertex inside, every vertex along its rim: the inner lattice (the multiples of
-   *  stride strictly inside), and between it and the rim a strip on each side, zipped from the
-   *  two rows of points (each corner's diagonal shared by two strips). Wound as the full grid
-   *  (a, c, b: facing up). */
+   *  [stride]th vertex: a plain lattice of stride-sized cells from (i0, j0) (a multiple of the
+   *  stride: World's tiles start on multiples of the coarsest), and where the tile's size isn't a
+   *  multiple of it (the map's last row and column on low), the next finer level's cells there. Each
+   *  level's triangles are the next finer level's put together (the diagonals all one way), so
+   *  the ground eased into the coarser shape is it exactly (morphHeights); and tiles at different
+   *  levels meet without cracks, as their shared edge is eased by then (TILE_MORPH). Wound as the
+   *  full grid (a, c, b: facing up). */
   function tileIndices(n, i0, i1, j0, j1, stride) {
     const out = [];
     const id = (i, j) => j * n + i;
-    const ci0 = (Math.floor(i0 / stride) + 1) * stride, ci1 = (Math.ceil(i1 / stride) - 1) * stride;
-    const cj0 = (Math.floor(j0 / stride) + 1) * stride, cj1 = (Math.ceil(j1 / stride) - 1) * stride;
-    if (stride === 1 || ci1 - ci0 < stride || cj1 - cj0 < stride) {
-      for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) { const a = id(i, j), b = a + 1, c = a + n, d = c + 1; out.push(a, c, b, b, c, d); }
-      return out;
+    const quad = (i, j, s) => { const a = id(i, j), b = id(i + s, j), c = id(i, j + s), d = id(i + s, j + s); out.push(a, c, b, b, c, d); };
+    const s = i0 % stride || j0 % stride ? 1 : stride;
+    const ie = i0 + Math.floor((i1 - i0) / s) * s, je = j0 + Math.floor((j1 - j0) / s) * s;
+    for (let j = j0; j < je; j += s) for (let i = i0; i < ie; i += s) quad(i, j, s);
+    // the rest (narrower than a cell): as the next finer level has it there
+    if (s > 1) {
+      if (ie < i1 && je > j0) for (const v of tileIndices(n, ie, i1, j0, je, s / 2)) out.push(v);
+      if (je < j1) for (const v of tileIndices(n, i0, i1, je, j1, s / 2)) out.push(v);
     }
-    for (let j = cj0; j < cj1; j += stride) for (let i = ci0; i < ci1; i += stride) {
-      const a = id(i, j), b = id(i + stride, j), c = id(i, j + stride), d = id(i + stride, j + stride);
-      out.push(a, c, b, b, c, d);
-    }
-    // (i, j) points: the triangle wound as the grid's (its xz cross product negative)
-    const tri = (p, q, r) => {
-      const cr = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
-      if (cr === 0) return;
-      if (cr < 0) out.push(id(p[0], p[1]), id(q[0], q[1]), id(r[0], r[1]));
-      else out.push(id(p[0], p[1]), id(r[0], r[1]), id(q[0], q[1]));
-    };
-    // outer: the rim's points from corner to corner; inner: the lattice's edge, corner to corner;
-    // ax: which coordinate runs along the side
-    const zip = (outer, inner, ax) => {
-      let o = 0, k = 0;
-      while (o < outer.length - 1 || k < inner.length - 1) {
-        const takeOuter = k >= inner.length - 1 || (o < outer.length - 1 && outer[o + 1][ax] - outer[0][ax] <= (inner[k + 1][ax] - inner[0][ax]) * (outer[outer.length - 1][ax] - outer[0][ax]) / (inner[inner.length - 1][ax] - inner[0][ax]));
-        if (takeOuter) { tri(outer[o], outer[o + 1], inner[k]); o++; } else { tri(outer[o], inner[k + 1], inner[k]); k++; }
-      }
-    };
-    const row = (a, b, fixed, along, step) => { const r = []; for (let v = a; along === 0 ? v <= b : v <= b; v += step) r.push(along === 0 ? [v, fixed] : [fixed, v]); return r; };
-    zip(row(i0, i1, j0, 0, 1), row(ci0, ci1, cj0, 0, stride), 0);           // the near edge (j0)
-    zip(row(i0, i1, j1, 0, 1), row(ci0, ci1, cj1, 0, stride), 0);           // the far edge (j1)
-    zip(row(j0, j1, i0, 1, 1), row(cj0, cj1, ci0, 1, stride), 1);           // the left edge (i0)
-    zip(row(j0, j1, i1, 1, 1), row(cj0, cj1, ci1, 1, stride), 1);           // the right edge (i1)
     return out;
   }
+
   const Erosion = { LIMIT: 10 };
   /** The grid's outer band (vertices) that eases into the far mesh. */
   const Seam = { BAND: 24 };
@@ -1064,6 +1090,11 @@
       const far = yield* this._buildGrid(farSize, farSegs,
         (i, j, x, z) => this._farBase(x, z),
         (x, z, s) => x >= -lim && x + s <= lim && z >= -lim && z + s <= lim, -1.5);
+      { // (the same material as the tiles: its heights eased into are its own)
+        const p = far.attributes.position.array, mh = new Float32Array((p.length / 3) * 2);
+        for (let k = 0; k < mh.length / 2; k++) mh[k * 2] = mh[k * 2 + 1] = p[k * 3 + 1];
+        far.setAttribute('qMorph', new THREE.BufferAttribute(mh, 2));
+      }
       const m2 = new THREE.Mesh(far, material);
       return [tiles, m2];
     }
@@ -1078,18 +1109,24 @@
     _tiles(grid, material, segs = this.segs) {
       const TILES = 8, n = segs + 1;
       const pos = grid.attributes.position.array;
-      const group = new THREE.Group();
+      const group = new THREE.Group(), all = [];
+      for (let tj = 0; tj < TILES; tj++) for (let ti = 0; ti < TILES; ti++) {
+        const i0 = tileEdge(ti, segs, TILES), i1 = tileEdge(ti + 1, segs, TILES);
+        const j0 = tileEdge(tj, segs, TILES), j1 = tileEdge(tj + 1, segs, TILES);
+        all.push(TILE_LOD.map((L) => tileIndices(n, i0, i1, j0, j1, L.stride)));
+      }
+      grid.setAttribute('qMorph', new THREE.BufferAttribute(morphHeights(pos, n, all), 2));
       for (let tj = 0; tj < TILES; tj++) {
         for (let ti = 0; ti < TILES; ti++) {
-          const i0 = Math.floor(ti * segs / TILES), i1 = Math.floor((ti + 1) * segs / TILES);
-          const j0 = Math.floor(tj * segs / TILES), j1 = Math.floor((tj + 1) * segs / TILES);
-          const levels = TILE_LOD.map((L) => tileIndices(n, i0, i1, j0, j1, L.stride));
+          const i0 = tileEdge(ti, segs, TILES), i1 = tileEdge(ti + 1, segs, TILES);
+          const j0 = tileEdge(tj, segs, TILES), j1 = tileEdge(tj + 1, segs, TILES);
+          const levels = all[tj * TILES + ti];
           const idx = new Uint32Array(levels.reduce((t, l) => t + l.length, 0));
           const lod = [];
           let at = 0;
           for (const l of levels) { idx.set(l, at); lod.push({ start: at, count: l.length }); at += l.length; }
           const g = new THREE.BufferGeometry();
-          for (const name of ['position', 'normal', 'color']) g.setAttribute(name, grid.attributes[name]);
+          for (const name of ['position', 'normal', 'color', 'qMorph']) g.setAttribute(name, grid.attributes[name]);
           g.setIndex(new THREE.BufferAttribute(idx, 1));
           g.setDrawRange(lod[0].start, lod[0].count);
           // bounding sphere of this tile only (computeBoundingSphere would cover every vertex)
@@ -1120,8 +1157,8 @@
         const dy = Math.max(bb.min.y - cam.y, 0, cam.y - bb.max.y);
         const d = Math.hypot(dx, dy, dz);
         let k = L.level;
-        while (k + 1 < TILE_LOD.length && d > TILE_LOD[k + 1].from + 15) k++;
-        while (k > 0 && d < TILE_LOD[k].from - 15) k--;
+        while (k + 1 < TILE_LOD.length && d > TILE_LOD[k + 1].from + TILE_HYST) k++;
+        while (k > 0 && d < TILE_LOD[k].from - TILE_HYST) k--;
         if (k !== L.level) { L.level = k; m.geometry.setDrawRange(L.levels[k].start, L.levels[k].count); }
       }
     }
@@ -1198,5 +1235,5 @@
     return { key, H, E, M };
   }
 
-  window.QTerrain = { Terrain, River, MAPS, lin, CITY, cityCell, drain, tileIndices, TILE_LOD, QUALITY, qualityOf, encodeBaked, decodeBaked };
+  window.QTerrain = { Terrain, River, MAPS, lin, CITY, cityCell, drain, tileIndices, tileEdge, TILE_LOD, TILE_HYST, TILE_MORPH, morphHeights, QUALITY, qualityOf, encodeBaked, decodeBaked };
 })();

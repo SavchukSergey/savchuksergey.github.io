@@ -8,13 +8,13 @@
        WebView can read no other files). The sim fetches nothing and plays no media files (its
        sounds are synthesised), and its styles are a file: no inline style or connections at all.
        frame-ancestors can't be set from a meta tag. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src 'self' file: data: blob:; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src 'self' file: data: blob:; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Quadro Sim View</title>
-  <link rel="stylesheet" href="sim.css?v=3a70726a">
+  <link rel="stylesheet" href="sim.css?v=e9514d5f">
 </head>
 <body>
   <!-- (?v=: the build version, set by tools/bump-sim-version.sh: a cached old loader would load
        the old file list) -->
-  <script src="loader.js?v=3a70726a"></script>
+  <script src="loader.js?v=e9514d5f"></script>
 </body>
 </html>
