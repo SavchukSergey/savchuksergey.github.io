@@ -217,6 +217,7 @@
       sun: [-0.35, 0.55, 0.5],
       skyTop: 0x2f6fd6, skyHorizon: 0xc6daf0, fog: 0xc9d9ea, fogDensity: 0.00032,
       sunColor: 0xfff6ea, cloudCover: 0.35,
+      talus: { deg: 40, passes: 12 },
       // A glacial valley: its river comes down from the west into the lake around the pad and
       // leaves it to the east; the valley floor climbs with the river towards its source.
       rivers: [
@@ -227,9 +228,17 @@
         const r = Math.hypot(x, z * 1.4);
         const q = T && T.riverNear(x, z);
         const valley = smoothstep(90, 850, q ? Math.min(r, 110 + 1.4 * q.d) : r);
-        const m = valley > 0 ? N.ridged(x / 800, z / 800, 6, 2.0, 0.5) : 0;
+        // The mountains: broad ridges, four octaves (six at 800 m made needles, a third of the
+        // slopes over 60 degrees; the talus below takes off what is still steeper than rock
+        // stands). Down on the valley floor the old shape, where they are a metre or two: the
+        // shores, the river's banks and the lessons' sites as they were.
         let h = 14 * N.fbm(x / 300, z / 300, 4) + 2.5 * N.fbm(x / 40, z / 40, 3);
-        if (valley > 0) h += valley * (420 * Math.pow(m, 1.5) + 90 * N.fbm(x / 400 + 9, z / 400, 4));
+        if (valley > 0) {
+          const up = smoothstep(0.05, 0.3, valley);
+          const old = up < 1 ? 420 * Math.pow(N.ridged(x / 800, z / 800, 6, 2.0, 0.5), 1.5) : 0;
+          const ridges = up > 0 ? 400 * Math.pow(N.ridged(x / 1300, z / 1300, 4, 2.0, 0.45), 1.1) : 0;
+          h += valley * (old + (ridges - old) * up + 90 * N.fbm(x / 400 + 9, z / 400, 4));
+        }
         // up in the mountains the land never dips to the lake level (no lakes sitting in holes
         // hundreds of metres below the peaks around them)
         const floor = this.water + 2 + valley * (70 + 35 * N.fbm(x / 260 + 4, z / 260, 3));
@@ -555,11 +564,11 @@
    *  logarithmic depth (desktop GPUs only, see main.js tiledGpu); meshStride: the terrain mesh
    *  drawn with every nth vertex; lowShader: the ground's cheaper shader (one sample each, no
    *  bump); fineGrid: the smooth ground's grid near the drone (cells a side); grass: tufts'
-   *  radius (m; 0: none); treeSpacing (m), treeDist (the farthest drawn as trees, m) and treeEdge (past it, every other one as a few triangles, to there; 0: none); minimap (px); groundTex: the ground's photo textures' size (px; 0: none). */
+   *  radius (m; 0: none); treeSpacing (m), treeDist (the farthest drawn as trees, m) and treeEdge (past it, every other one as a few triangles, to there; 0: none); treeDetail: the near trees branch by branch (world.js TREE_GEO_DETAIL); minimap (px); groundTex: the ground's photo textures' size (px; 0: none). */
   const QUALITY = {
-    low:    { dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  treeEdge: 0,    minimap: 512, groundTex: 0    },
-    medium: { dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  treeEdge: 1500, minimap: 768, groundTex: 512  },
-    high:   { dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, treeEdge: 1500, minimap: 768, groundTex: 1024 },
+    low:    { dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  treeEdge: 0,    treeDetail: false, minimap: 512, groundTex: 0    },
+    medium: { dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  treeEdge: 1500, treeDetail: false, minimap: 768, groundTex: 512  },
+    high:   { dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, treeEdge: 2600, treeDetail: true, minimap: 768, groundTex: 1024 },
   };
   /** A quality's settings (an unknown one: high's, as the page defaults to). */
   const qualityOf = (q) => QUALITY[q] || QUALITY.high;
@@ -587,17 +596,21 @@
 
   /** Each grid vertex's height on the next two coarser levels' triangles (the shapes the
    *  shader eases into: TILE_MORPH), from the levels' own index lists: [h on level 1, h on
-   *  level 2] per vertex (its own height where a level keeps it). */
-  function morphHeights(pos, n, tiles) {
+   *  level 2] per vertex (its own height where a level keeps it). [own]: optional, each level's
+   *  heights of its own vertices instead of the grid's ([level 1's, level 2's]: riverBeds). */
+  function morphHeights(pos, n, tiles, own = null) {
     const out = new Float32Array((pos.length / 3) * 2);
-    for (let k = 0; k < out.length / 2; k++) out[k * 2] = out[k * 2 + 1] = pos[k * 3 + 1];
+    for (let k = 0; k < out.length / 2; k++) {
+      out[k * 2] = own ? own[0][k] : pos[k * 3 + 1];
+      out[k * 2 + 1] = own ? own[1][k] : pos[k * 3 + 1];
+    }
     for (const levels of tiles) {
       for (let L = 1; L <= 2; L++) {
-        const idx = levels[L];
+        const idx = levels[L], src = own ? own[L - 1] : null;
         for (let t = 0; t < idx.length; t += 3) {
           const A = idx[t], B = idx[t + 1], C = idx[t + 2];
           const ax = A % n, az = (A - ax) / n, bx = B % n, bz = (B - bx) / n, cx = C % n, cz = (C - cx) / n;
-          const ha = pos[A * 3 + 1], hb = pos[B * 3 + 1], hc = pos[C * 3 + 1];
+          const ha = src ? src[A] : pos[A * 3 + 1], hb = src ? src[B] : pos[B * 3 + 1], hc = src ? src[C] : pos[C * 3 + 1];
           const det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
           if (!det) continue;
           const x0 = Math.min(ax, bx, cx), x1 = Math.max(ax, bx, cx), z0 = Math.min(az, bz, cz), z1 = Math.max(az, bz, cz);
@@ -642,6 +655,27 @@
   const Seam = { BAND: 24 };
 
   const Smooth = { BEND0: 0.4, BEND1: 1.5 }; // (m: second difference over one cell) curve full..none
+
+  /** Rock and scree sliding down: [passes] times over the grid H (n x n, [step] m apart) each
+   *  vertex steeper than [deg] to a neighbour (diagonals too) gives it a quarter of the excess,
+   *  as far as the mask (0..1, both ends) lets it. Real slopes seldom stand steeper than 40 or so
+   *  degrees: the peaks lose their needles, the cliffs their sheer drops, the mass stays. */
+  function talus(H, mask, n, step, deg, passes) {
+    const lim = Math.tan(deg * Math.PI / 180) * step, diag = lim * Math.SQRT2;
+    const di = [1, -1, 0, 0, 1, -1, 1, -1], dj = [0, 0, 1, -1, 1, -1, -1, 1];
+    for (let p = 0; p < passes; p++) {
+      for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
+        const k = j * n + i, m = mask[k];
+        if (m <= 0) continue;
+        let h = H[k];
+        for (let e = 0; e < 8; e++) {
+          const q = k + dj[e] * n + di[e], over = h - H[q] - (e < 4 ? lim : diag);
+          if (over > 0 && mask[q] > 0) { const t = over * 0.25 * Math.min(m, mask[q]); h -= t; H[q] += t; }
+        }
+        H[k] = h;
+      }
+    }
+  }
 
   /** `count` drops of rain over the grid H (n x n vertices, `step` m apart): see Terrain._erodeSteps.
    *  (A plain function: the loop runs many times faster than inside the generator.) */
@@ -931,6 +965,7 @@
         }
         if (j % 32 === 31) yield;
       }
+      if (this.def.talus) talus(H, mask, n, step, this.def.talus.deg, this.def.talus.passes);
       if (!(amount > 0)) { if (this.def.erosion === 0) mask.fill(0); return; } // (paved: no curves either)
       const rand = window.QNoise.mulberry32((this.def.seed || 1) * 7919 + 13);
       const drops = Math.round(n * n * 0.3 * amount);
@@ -1115,7 +1150,7 @@
         const j0 = tileEdge(tj, segs, TILES), j1 = tileEdge(tj + 1, segs, TILES);
         all.push(TILE_LOD.map((L) => tileIndices(n, i0, i1, j0, j1, L.stride)));
       }
-      grid.setAttribute('qMorph', new THREE.BufferAttribute(morphHeights(pos, n, all), 2));
+      grid.setAttribute('qMorph', new THREE.BufferAttribute(morphHeights(pos, n, all, this._riverBeds(pos)), 2));
       for (let tj = 0; tj < TILES; tj++) {
         for (let ti = 0; ti < TILES; ti++) {
           const i0 = tileEdge(ti, segs, TILES), i1 = tileEdge(ti + 1, segs, TILES);
@@ -1144,6 +1179,35 @@
         }
       }
       return group;
+    }
+
+    /** The coarser levels' own heights of the grid's vertices (morphHeights), lowered under the
+     *  water at a river: their cells (11 and 23 m) are wider than a channel (16-20 m), so far off
+     *  its banks' vertices joined over it and the river showed as pieces between dry ground. A
+     *  level's vertex within its cell size of a river's middle (a channel crosses every cell) is
+     *  put 0.4 m under its surface (beside a river above the map's water level, whose own strip
+     *  is narrower, that leaves a dip of a pixel or two that far off). The physics and the near
+     *  ground keep the true heights; null with no rivers. */
+    _riverBeds(pos) {
+      const rivers = this.rivers || [];
+      if (!rivers.length) return null;
+      const count = pos.length / 3, step = Math.abs(pos[3] - pos[0]) || this.step;
+      const own = TILE_LOD.slice(1, 3).map(() => new Float32Array(count));
+      for (let k = 0; k < count; k++) own[0][k] = own[1][k] = pos[k * 3 + 1];
+      for (const r of rivers) {
+        for (let L = 1; L <= 2; L++) {
+          const reach = TILE_LOD[L].stride * step * 0.75, dst = own[L - 1];
+          for (let k = 0; k < count; k++) {
+            const x = pos[k * 3], z = pos[k * 3 + 2];
+            if (r.lowerBound(x, z) > reach) continue;
+            const q = r.near(x, z);
+            if (!q || q.d > reach) continue;
+            const top = (r.flat ? this.water : Math.max(q.sl, this.water)) - 0.4;
+            if (dst[k] > top) dst[k] = top;
+          }
+        }
+      }
+      return own;
     }
 
     /** Each tile at the detail its distance from [cam] calls for (TILE_LOD; a few metres of

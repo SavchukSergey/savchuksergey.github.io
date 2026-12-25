@@ -694,7 +694,30 @@
       camera.fov = 60;
     }
     if (state.demo) demoCamera(dt);
+    fitNear();
     camera.updateProjectionMatrix();
+  }
+
+  /** The near plane as far out as what's around the camera allows (5 cm to 50 cm): the depth
+   *  buffer's precision a few hundred metres off goes with it (24 bits, no logarithmic depth on
+   *  medium / low or a mobile GPU). At 5 cm the water and a gently sloping shore 300 m off were
+   *  within 0.1 m of each other in depth there: the coastline flickered as the camera moved. The
+   *  ground's distance (across its slope), the drone's (when seen), and anything solid within 1.25
+   *  or 0.5 m (World.collide: trees, buildings, gates, boats) bring it in; indoors it stays at 5 cm. */
+  function fitNear() {
+    const w = state.world, p = camera.position, d = state.drone;
+    let n = 0.5;
+    if (!w || (w.def && w.def.indoor)) n = 0.05;
+    else {
+      const T = w.terrain, h = w.surfaceBelow(p.x, p.y, p.z);
+      const gx = T.heightAt(p.x + 1, p.z) - T.heightAt(p.x - 1, p.z), gz = T.heightAt(p.x, p.z + 1) - T.heightAt(p.x, p.z - 1);
+      let clear = (p.y - h) / Math.sqrt(1 + (gx * gx + gz * gz) / 4);
+      if (state.view !== 'fpv') clear = Math.min(clear, p.distanceTo(d.pos) - d.p.arm * 3);
+      n = Math.min(n, clear * 0.4);
+      if (n > 0.2 && w.collide(p, 1.25)) n = 0.2;
+      if (n > 0.05 && w.collide(p, 0.5)) n = 0.05;
+    }
+    camera.near = Math.max(0.05, n);
   }
 
   function updateModel() {

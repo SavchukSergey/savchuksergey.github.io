@@ -305,15 +305,24 @@
       oa = step(abs(vec3(0.0, 1.0, 2.0) - L), vec3(0.5)); ob = step(abs(vec3(3.0, 4.0, 5.0) - L), vec3(0.5));
       return m;
     }
-    // grass and sand from 50 m out (qGFar): the photo 3.7 times larger and turned 37 degrees.
-    // Their 15 / 30 m repeat lined up into a grid across a field seen from afar (close up it
-    // doesn't show; farther, the larger one's detail is below a pixel anyway).
+    // grass and sand from 50 m out (qGFar): the photo larger and turned. Their 15 / 30 m repeat
+    // lined up into a grid across a field seen from afar (close up it doesn't show). One larger
+    // read (3.7 times, turned 37 degrees) still did, at 55 m: so two, 3.7 times at 37 degrees and
+    // 5.3 times at -58 degrees, one or the other by a noise 110 m across. Their lattices don't line
+    // up with each other and the noise has none, so neither shows as a grid.
     vec4 qGTopRead(highp sampler2DArray t, vec2 xz, float L, float k, float far) {
       bool two = far > 0.01 && (L == 0.0 || L == 3.0);
       float f = two ? (far > 0.99 ? 1.0 : far) : 0.0;
       vec4 a = vec4(0.0), b = vec4(0.0);
       if (f < 1.0) a = texture(t, vec3(xz * k, L));
-      if (two) b = texture(t, vec3(mat2(0.799, -0.602, 0.602, 0.799) * xz * (k * 0.27), L));
+      if (two) {
+        float m = smoothstep(0.35, 0.65, qtnoise4(xz * 0.009 + 11.0).g);
+        // (both read always: a read only on one side of a noise's threshold would pick its mip
+        // level from neighbours that skipped it)
+        vec4 b1 = texture(t, vec3(mat2(0.799, -0.602, 0.602, 0.799) * xz * (k * 0.27), L));
+        vec4 b2 = texture(t, vec3(mat2(0.530, 0.848, -0.848, 0.530) * xz * (k * 0.19) + 0.37, L));
+        b = mix(b1, b2, m);
+      }
       return mix(a, b, f);
     }
     float qGFar;
@@ -711,7 +720,7 @@
   /** Foliage shading in its vertex colours (each face its own): darker low in the crown and
    *  inside it, lighter at its top and outer tips (the light a real crown lets through), and a
    *  little from face to face (leaves and needles, not one painted colour). */
-  function leafy(g, seed, dark = 0.58) {
+  function leafy(g, seed, dark = 0.58, vary = 0.2) {
     const p = g.attributes.position.array, c = g.attributes.color.array, r = mulberry32(seed);
     let y0 = Infinity, y1 = -Infinity, cx = 0, cz = 0;
     const n = p.length / 3;
@@ -729,19 +738,34 @@
       const vx = p[f * 3 + 6] - p[f * 3], vy = p[f * 3 + 7] - p[f * 3 + 1], vz = p[f * 3 + 8] - p[f * 3 + 2];
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
       const down = Math.max(0, -ny / (Math.hypot(nx, ny, nz) || 1));
-      const k = (dark + (1 - dark) * (0.55 * t + 0.45 * out)) * (0.9 + 0.2 * r()) * 1.12 * (1 + 0.8 * down);
+      const k = (dark + (1 - dark) * (0.55 * t + 0.45 * out)) * (1 - vary / 2 + vary * r()) * 1.12 * (1 + 0.8 * down);
       for (let v = f; v < f + 3; v++) for (let q = 0; q < 3; q++) c[v * 3 + q] *= k;
     }
     return g;
   }
-  /** A pine's tier: a cone, its rim ragged (branches), turned at random. */
+  /** Foliage lit as a volume, not as facets: each normal from [c] (x, y, z) out through the
+   *  vertex, the height difference times [sy] and [lift] added upwards. A crown of hard-lit
+   *  flat faces read as a carved toy; real leaves and needles scatter the light, so a crown
+   *  shades smoothly from its sunlit side round to its shadowed one (the faces' own colours,
+   *  leafy, still give it its grain). */
+  function soft(g, c, sy = 1, lift = 0) {
+    const p = g.attributes.position.array, n = g.attributes.normal.array;
+    for (let i = 0; i < p.length; i += 3) {
+      const x = p[i] - c[0], y = (p[i + 1] - c[1]) * sy + lift, z = p[i + 2] - c[2], l = Math.hypot(x, y, z) || 1;
+      n[i] = x / l; n[i + 1] = y / l; n[i + 2] = z / l;
+    }
+    g.attributes.normal.needsUpdate = true;
+    return g;
+  }
+  /** A pine's tier: a cone, its rim ragged (branches), turned at random; lit as a volume round
+   *  the trunk (outwards, a little up). */
   const tier = (r, h, segs, y, seed, hex) => {
     const rnd = mulberry32(seed);
     const g = jitter(new THREE.ConeGeometry(r, h, segs, 1), r * 0.32, seed);
-    return leafy(part(g, hex, M(0, y, 0, 1, 1, 1, rnd() * Math.PI * 2)), seed + 1);
+    return soft(leafy(part(g, hex, M(0, y, 0, 1, 1, 1, rnd() * Math.PI * 2)), seed + 1), [0, y, 0], 0.4, r * 0.45);
   };
-  const blob = (r, detail, x, y, z, seed, hex, sy = 0.85) =>
-    leafy(part(jitter(new THREE.IcosahedronGeometry(r, detail), r * 0.3, seed), hex, M(x, y, z, 1, sy, 1)), seed + 1);
+  const blob = (r, detail, x, y, z, seed, hex, sy = 0.85, vary = 0.2) =>
+    soft(leafy(part(jitter(new THREE.IcosahedronGeometry(r, detail), r * 0.3, seed), hex, M(x, y, z, 1, sy, 1)), seed + 1, 0.58, vary), [x, y - r * 0.2, z]);
   // (open-ended: the foot is in the ground and the top inside the crown)
   const trunk = (r0, r1, h, hex) => leafy(part(new THREE.CylinderGeometry(r0, r1, h, 6, 1, true), hex, M(0, h / 2, 0)), 3, 0.7);
 
@@ -776,16 +800,64 @@
     ]),
   };
 
+  /** A spruce as it grows: a trunk, whorls of drooping branches (each a thin blade, its tip
+   *  lower than its root, of its own length and turn) narrowing to a spike, round a dark core
+   *  that fills the gaps between them. ~420 triangles. */
+  function spruce(seed) {
+    const rnd = mulberry32(seed), parts = [trunk(0.13, 0.3, 4.2, 0x553a24)];
+    const W = 13, y0 = 1.5, y1 = 9.5, pos = [];
+    for (let w = 0; w < W; w++) {
+      const t = w / (W - 1), y = y0 + (y1 - y0) * t, R = 2.3 * Math.pow(1 - t, 0.8) + 0.14;
+      const nb = Math.round(10 - 5 * t), turn = rnd() * Math.PI * 2;
+      for (let b = 0; b < nb; b++) {
+        const a = turn + (b + (rnd() - 0.5) * 0.5) / nb * Math.PI * 2, len = R * (0.85 + 0.3 * rnd());
+        const drop = len * (0.36 + 0.14 * rnd()), wid = Math.min(0.95, 0.12 + len * 0.36);
+        const ca = Math.cos(a), sa = Math.sin(a), px = -sa, pz = ca, m = len * 0.5;
+        const root = [0, y + 0.22, 0], under = [0, y - 0.18, 0], tip = [ca * len, y - drop, sa * len];
+        const L = [ca * m + px * wid, y - drop * 0.3, sa * m + pz * wid], Rt = [ca * m - px * wid, y - drop * 0.3, sa * m - pz * wid];
+        // (wound to face out: up and down)
+        pos.push(...root, ...L, ...tip, ...root, ...tip, ...Rt, ...under, ...tip, ...L, ...under, ...Rt, ...tip);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    g.computeVertexNormals();
+    parts.push(soft(leafy(part(g, 0x2f5a2c), seed + 1, 0.5), [0, 5, 0], 0.35, 1.2));
+    // (the core: small and dark, the shade inside the crown between the branches)
+    parts.push(soft(leafy(part(new THREE.ConeGeometry(0.7, 7.4, 7, 1, true), 0x1c381a, M(0, 5.3, 0)), seed + 2, 0.6), [0, 5.3, 0], 0.4, 0.5));
+    return merge(parts);
+  }
+  /** A broadleaf: a trunk forking into boughs, a crown of many leaf clumps (each lit round its
+   *  own middle, darker inside) with gaps between them. ~440 triangles. */
+  function oak(seed) {
+    const rnd = mulberry32(seed), bark = 0x6a5a48, parts = [trunk(0.18, 0.34, 3.4, bark)];
+    const bough = (len, rz, ry, y) => leafy(part(new THREE.CylinderGeometry(0.06, 0.13, len, 5, 1, true), bark,
+      new THREE.Matrix4().makeRotationY(ry).multiply(new THREE.Matrix4().makeRotationZ(rz)).setPosition(Math.sin(rz) * -len * 0.45 * Math.cos(ry), y + Math.cos(rz) * len * 0.45, Math.sin(rz) * len * 0.45 * Math.sin(ry))), 4, 0.7);
+    for (let i = 0; i < 4; i++) parts.push(bough(2.0 + rnd() * 0.6, 0.55 + rnd() * 0.35, i * 1.6 + rnd(), 3.1));
+    const greens = [0x4a772d, 0x527f31, 0x5a8a37, 0x456f2a];
+    const cy = 5.3, n = 20;
+    for (let i = 0; i < n; i++) {
+      // on an uneven shell (and a few inside), more round the sides and top than underneath
+      const u = (i + 0.5) / n, phi = Math.acos(1 - 1.6 * u), th = i * 2.399 + rnd() * 0.5;
+      const sh = i < 3 ? 0.35 : 0.8 + 0.3 * rnd(), r = (0.75 + rnd() * 0.4) * (i < 3 ? 1.4 : 1);
+      const x = Math.sin(phi) * Math.cos(th) * 1.95 * sh, y = cy + Math.cos(phi) * 1.45 * sh - 0.2, z = Math.sin(phi) * Math.sin(th) * 1.95 * sh;
+      parts.push(blob(r, 0, x, y, z, seed + 10 + i, greens[i % greens.length], 0.8, 0.08));
+    }
+    return merge(parts);
+  }
+  // high quality's near trees (qualityOf().treeDetail): the same sizes as TREE_GEO's
+  const TREE_GEO_DETAIL = { pine: () => spruce(41), broad: () => oak(51) };
+
   // Distant versions (beyond NEAR_TREES): the same silhouette and colours with ~1/8 of the
   // triangles. Most visible trees are far away, so this is most of the vegetation's GPU cost.
   const TREE_FAR_GEO = {
     pine: () => merge([
       part(new THREE.CylinderGeometry(0.2, 0.28, 2.6, 4, 1, true), 0x5a3d26, M(0, 1.3, 0)),
-      leafy(part(new THREE.ConeGeometry(2.3, 8.6, 6, 1, true), 0x33602f, M(0, 5.6, 0)), 31, 0.7),
+      soft(leafy(part(new THREE.ConeGeometry(2.3, 8.6, 6, 1, true), 0x33602f, M(0, 5.6, 0)), 31, 0.7), [0, 5.6, 0], 0.4, 1),
     ]),
     broad: () => merge([
       part(new THREE.CylinderGeometry(0.25, 0.34, 3.4, 4, 1, true), 0x5e4630, M(0, 1.7, 0)),
-      leafy(part(new THREE.IcosahedronGeometry(2.9, 0), 0x527f32, M(0.35, 5.0, 0.2, 1.05, 0.85, 1)), 32, 0.7),
+      soft(leafy(part(new THREE.IcosahedronGeometry(2.9, 0), 0x527f32, M(0.35, 5.0, 0.2, 1.05, 0.85, 1)), 32, 0.7), [0.35, 4.6, 0.2]),
     ]),
     shrub: () => merge([
       part(new THREE.OctahedronGeometry(0.8, 0), 0x7d7f45, M(0, 0.45, 0, 1.2, 0.7, 1.2)),
@@ -800,8 +872,8 @@
   // other tree. Hillsides a kilometre or two off then still show their forest through the haze.
   // (No shrubs or cacti there: too small to see.)
   const TREE_EDGE_GEO = {
-    pine: () => merge([part(new THREE.ConeGeometry(2.3, 9.6, 4, 1, true), 0x33602f, M(0, 5.1, 0))]),
-    broad: () => merge([part(new THREE.OctahedronGeometry(2.9, 0), 0x527f32, M(0.35, 5.0, 0.2, 1.05, 0.85, 1))]),
+    pine: () => merge([soft(part(new THREE.ConeGeometry(2.3, 9.6, 4, 1, true), 0x33602f, M(0, 5.1, 0)), [0, 5.1, 0], 0.4, 1)]),
+    broad: () => merge([soft(part(new THREE.OctahedronGeometry(2.9, 0), 0x527f32, M(0.35, 5.0, 0.2, 1.05, 0.85, 1)), [0.35, 4.6, 0.2])]),
   };
 
   // the shadow square (half its side, m) by the height flown over the ground (m): World._shadowReach
@@ -1480,7 +1552,7 @@
             }
             #endif`);
       };
-      const geos = {}, farGeos = {};
+      const geos = {}, farGeos = {}, detail = qualityOf(this.quality).treeDetail;
       const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
       const col = new THREE.Color();
       for (const t of list) {
@@ -1517,7 +1589,7 @@
       }
       for (const [key, arr] of byKey) {
         const type = key.split(':')[0];
-        if (!geos[type]) geos[type] = TREE_GEO[type]();
+        if (!geos[type]) geos[type] = (detail && TREE_GEO_DETAIL[type] || TREE_GEO[type])();
         const im = new THREE.InstancedMesh(geos[type], mat, arr.length);
         let cx = 0, cz = 0;
         arr.forEach((t, i) => {
