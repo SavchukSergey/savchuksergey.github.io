@@ -107001,27 +107001,27 @@ l.zM(s.m4(!0).aRY(a.b,q))},
 a7h(a){var s=this.r
 if(s==null)return
 this.a4(new A.aBa(this,a,s))},
-at1(){var s,r,q,p,o,n,m,l,k,j,i,h=this,g=h.y
-g.toString
-s=h.r
-r=h.ghu()
-h.guc()
+at1(){var s,r,q,p,o,n,m,l,k,j,i,h,g,f=this,e=f.y
+e.toString
+s=f.r
+r=f.ghu()
+f.guc()
 q=r.m4(!0)
-for(r=s==null,g=g.a,p=0;p<4;++p){o=B.he[p]
-n=q.a.h(0,o)
-m=n==null
-l=m?null:g.h(0,n.a)
-if(m||l==null||l.b-l.a<0.5)continue
-if(o===B.a0){m=l.a
-k=l.b
-j=(m+k)/2}else{m=r?null:s.c.h(0,n.a)
-if(m==null)m=0
-k=l.a
-i=l.b
-j=B.d.ba(m,k,i)
-m=k
-k=i}q=q.a0S(o,n.aJu(j,k,m))}h.zM(q)
-h.KM()},
+for(r=s==null,p=!r,e=e.a,o=0;o<4;++o){n=B.he[o]
+m=q.a.h(0,n)
+l=m==null
+k=l?null:e.h(0,m.a)
+if(l||k==null||k.b-k.a<0.5)continue
+l=r?null:s.c.h(0,m.a)
+if(l==null)l=0
+j=k.a
+i=k.b
+h=B.d.ba(l,j,i)
+g=!1
+if(p)if(s.d){l=(i-j)*0.2
+l=h-j>l&&i-h>l
+g=l}q=q.a0S(n,m.aJu(n===B.a0&&!g?(j+i)/2:h,i,j))}f.zM(q)
+f.KM()},
 aq2(){this.a4(new A.aB6(this))
 this.iw()},
 aEk(){this.a4(new A.aBv(this))
