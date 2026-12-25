@@ -157,6 +157,7 @@
   }
 
   const TUNING = Object.freeze({
+    gpsThrustMargin: 0.92,        // GPS / ATTI: the share of full thrust the tilt and climb may use (the rest: attitude control)
     motorIdle: 0.055,             // minimum motor command while armed (fraction of full), like dshot idle
     itermRelaxRate: 40 * DEG,     // setpoint high-pass (rad/s) above which I-term accumulation stops
     itermErrLimit: 120 * DEG,     // rate error (rad/s) above which I stops integrating (P handles transients)
@@ -377,6 +378,18 @@
         s = Math.max(s, clamp((h - this.pos.y) / d / TUNING.leeSlope, 0, 1));
       }
       return s;
+    }
+
+    /** The airframe's inertia with what it carries: a payload slung under the centre adds its
+     *  own (a box) and, about the roll and pitch axes, its mass times its drop squared. The
+     *  flight controller still works with the empty drone's (p.I), as a real one is tuned. */
+    _inertia() {
+      const I = this.p.I, m = this.payload;
+      if (!(m > 0)) return I;
+      const own = m * Drone.PAYLOAD_SIZE * Drone.PAYLOAD_SIZE / 6, off = m * Drone.PAYLOAD_DROP * Drone.PAYLOAD_DROP;
+      const c = this._Ic || (this._Ic = [0, 0, 0]);
+      c[0] = I[0] + own + off; c[1] = I[1] + own; c[2] = I[2] + own + off;
+      return c;
     }
 
     arm(input) {
@@ -659,6 +672,25 @@
           ax = (fx * sx + rx * sy) * am_; az = (fz * sx + rz * sy) * am_;
           this.velI.x = 0; this.velI.z = 0; this.holdActive = false;
         }
+        // height first (as PX4 and DJI do): the tilt may only take the thrust that is left once
+        // the climb demand is held. Tilted into a wind it can't beat, with the motors at full,
+        // the drone gave up height to hold its place (a storm sank a Trainer 19 m from 40 m, the
+        // most wind put it on the ground from 15 m); now it is blown downwind at its height
+        const vf = this.voltage / this.vref;
+        // the thrust lost to inflow through the discs (airspeed, climb) as the physics below models
+        // it at the current motor speed: left to the integrator, it ran out in a gusty rated wind
+        const mAvg = Math.max((this.motor[0] + this.motor[1] + this.motor[2] + this.motor[3]) / 4 * vf, 0.08);
+        const inflowK = clamp(1 - (this.inflowGain || 0) / (p.pitchSpeed * mAvg), 0.5, 1); // (losses only: descending, VRS offsets the gain)
+        if (!landed) {
+          const tMax = 4 * p.fmax * vf * vf * inflowK * TUNING.gpsThrustMargin / p.mass; // m/s^2
+          const az_ = Math.max(G + ay, 0.3 * G), ahMax = Math.sqrt(Math.max(tMax * tMax - az_ * az_, 0));
+          const ah = Math.hypot(ax, az);
+          if (ah > ahMax) {
+            this.velI.x = viX; this.velI.z = viZ; // (as at the tilt limit: no wind-up)
+            const k = ahMax / ah;
+            ax *= k; az *= k;
+          }
+        }
         const af = ax * fx + az * fz, ar = ax * rx + az * rz;
         this._levelRates(landed ? 0 : -Math.atan(af / G), landed ? 0 : -Math.atan(ar / G), e.y, wt, 300);
         // heading hold (like a compass-stabilised camera drone): with the yaw stick centred, lock
@@ -676,11 +708,6 @@
         // collective from desired vertical accel, compensating tilt & battery sag
         const up = this._up.set(0, 1, 0).applyQuaternion(this.q);
         const tilt = Math.max(0.5, up.y);
-        const vf = this.voltage / this.vref;
-        // the thrust lost to inflow through the discs (airspeed, climb) as the physics below models
-        // it at the current motor speed: left to the integrator, it ran out in a gusty rated wind
-        const mAvg = Math.max((this.motor[0] + this.motor[1] + this.motor[2] + this.motor[3]) / 4 * vf, 0.08);
-        const inflowK = clamp(1 - (this.inflowGain || 0) / (p.pitchSpeed * mAvg), 0.5, 1); // (losses only: descending, VRS offsets the gain)
         const tNeed = p.mass * (G + ay) / tilt / inflowK;
         // exact motor command for that thrust, mapped back through the mixer's idle offset
         // (u = idle + (1-idle)*thr) so the collective is not biased high
@@ -1059,7 +1086,15 @@
       }
 
       // ---- obstacles
-      const hit = world.collide(this.pos, p.arm * 1.6);
+      let hit = world.collide(this.pos, p.arm * 1.6);
+      // a deck (the boat) met from above holds the drone up by its feet, not by the whole sphere
+      // round it (which floated an Inspire 36 cm over the deck): the contact begins where the
+      // feet ([Drone.FOOT] below the centre) reach the top
+      if (hit && hit.kind === 'boat' && hit.ny > 0.7) {
+        const d2 = hit.depth - (p.arm * 1.6 - Drone.FOOT);
+        if (d2 <= 0) hit = null;
+        else hit.depth = d2;
+      }
       if (hit) {
         const vn = this.vel.x * hit.nx + this.vel.y * hit.ny + this.vel.z * hit.nz;
         // standing on a roof / gate top: behaves like ground. Not a tree: the props catch in the
@@ -1118,7 +1153,7 @@
 
       // ---- integrate rotational (body frame)
       const Tb = Tw.applyQuaternion(qi);
-      const I = p.I, w = this.w;
+      const I = this._inertia(), w = this.w;
       // Euler's equations, midpoint step: the gyroscopic term w x Iw is evaluated half a step ahead
       // (explicit Euler made a free tumble gain energy)
       const g0 = gyroTerm(I, w.x, w.y, w.z, this._g);
@@ -1174,6 +1209,12 @@
   Drone.NO_INPUT = Object.freeze({ roll: 0, pitch: 0, yaw: 0, throttle: 0 });
   Drone.MAX_DT = 0.25; // the longest a single step() call advances (125 physics steps)
   // contact points: [x factor, y offset, z factor, isTop]
+  /** A payload hangs this far below the centre (m) and is this wide (a box, m): its inertia. */
+  Drone.PAYLOAD_DROP = 0.12;
+  Drone.PAYLOAD_SIZE = 0.15;
+
+  /** How far below its centre a drone stands on its feet (the contact points' lowest, m). */
+  Drone.FOOT = 0.04;
   Drone.CONTACTS = [[1, -0.035, 1, 0], [1, -0.035, -1, 0], [-1, -0.035, 1, 0], [-1, -0.035, -1, 0], [0, -0.04, 0, 0], [0, 0.05, 0, 1]];
 
   // (the visual model, buildDroneModel, is in models.js)

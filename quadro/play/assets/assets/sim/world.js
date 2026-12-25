@@ -880,10 +880,13 @@
   const SHADOW_REACH = [{ alt: -1e9, half: 70 }, { alt: 30, half: 110 }, { alt: 70, half: 170 }, { alt: 130, half: 250 }];
   const NEAR_TREES = 260; // m from a chunk's centre (chunks are 120 m) to switch to the detailed trees
 
-  // collision shapes per tree type (scaled by s)
+  // collision shapes per tree type (scaled by s), one for every quality (each draws its own tree
+  // inside it): the pine's cone reaches down to the detailed spruce's lowest, drooping whorl (its
+  // tips 0.1-0.75 m up, 2.4 m out) and the cheap cone's foot; above 1.9 m it is as it was. The
+  // broad crown is as wide as the detailed oak's outer leaf clumps.
   const TREE_SHAPE = {
-    pine: { trunk: 0.3, cb: 1.9, top: 9.9, cr: 2.1, cone: true },
-    broad: { trunk: 0.35, cb: 3.0, top: 7.6, cr: 2.9, cone: false, cy: 5.2 },
+    pine: { trunk: 0.3, cb: 0.5, top: 9.9, cr: 2.5, cone: true },
+    broad: { trunk: 0.35, cb: 3.0, top: 7.6, cr: 3.2, cone: false, cy: 5.2 },
     shrub: { trunk: 0.8, cb: 0, top: 1.0, cr: 0, cone: false },
     cactus: { trunk: 0.45, cb: 0, top: 3.2, cr: 0, cone: false },
   };

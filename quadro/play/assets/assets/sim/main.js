@@ -62,6 +62,19 @@
       return /Mali|Adreno|PowerVR|Apple GPU|Immortalis|Xclipse|Maleoon|VideoCore/i.test(name);
     } catch (e) { return false; }
   }
+  /** Whether the browser draws WebGL on the processor (graphics acceleration off, or the GPU
+   *  blocklisted): the game then runs at a few frames a second, and the player is told why. */
+  function softwareGpu() {
+    try {
+      const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+      if (!gl) return false;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const name = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+      const lose = gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+      return /SwiftShader|Basic Render Driver|llvmpipe|softpipe|Software Rasterizer/i.test(name);
+    } catch (e) { return false; }
+  }
   function makeRenderer(q) {
     // (high on a mobile GPU: everything else of high, the plain depth of medium)
     const Q = window.QTerrain.qualityOf(q), logDepth = Q.logDepth && !tiledGpu();
@@ -711,9 +724,13 @@
     else {
       const T = w.terrain, h = w.surfaceBelow(p.x, p.y, p.z);
       const gx = T.heightAt(p.x + 1, p.z) - T.heightAt(p.x - 1, p.z), gz = T.heightAt(p.x, p.z + 1) - T.heightAt(p.x, p.z - 1);
-      let clear = (p.y - h) / Math.sqrt(1 + (gx * gx + gz * gz) / 4);
+      // the nearest surface: the ground (along its slope's normal) or the water over it (flat)
+      let clear = Math.min((p.y - h) / Math.sqrt(1 + (gx * gx + gz * gz) / 4), p.y - T.waterAt(p.x, p.z));
       if (state.view !== 'fpv') clear = Math.min(clear, p.distanceTo(d.pos) - d.p.arm * 3);
-      n = Math.min(n, clear * 0.4);
+      // a corner of the near plane is n / cos(corner angle) away: with an FPV's wide view (110
+      // degrees and more) that is ~3 n, so the corner ray pointed at the surface must still fall short
+      const tv = Math.tan(camera.fov * Math.PI / 360), th = tv * camera.aspect;
+      n = Math.min(n, clear * 0.9 / Math.sqrt(1 + tv * tv + th * th));
       if (n > 0.2 && w.collide(p, 1.25)) n = 0.2;
       if (n > 0.05 && w.collide(p, 0.5)) n = 0.05;
     }
@@ -1093,6 +1110,6 @@ load ms  ${perf.load}` : '');
       cfg: { preset: params.get('preset') || 'fpv', mode: params.get('mode') || 'angle', wind: 3, windDir: 325, turbulence: 0.5 }, view: params.get('view') || 'fpv',
       time: params.get('time') || 'noon', weather: params.get('weather') || 'clear', demo: params.get('demo') || undefined });
   } else {
-    send({ t: 'ready' });
+    send({ t: 'ready', softwareGpu: softwareGpu() });
   }
 })();
