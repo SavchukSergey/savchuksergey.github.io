@@ -1406,6 +1406,8 @@
   Hunt.LEASH = 45;      // crates don't run further than this from their group's area
 
   class Free extends Lesson {
+    // the map's own heading at the start (def.heading: compass degrees; a real map: its sight)
+    prepare(world) { if (world.def && world.def.heading) this.spawn.yaw = -world.def.heading * Math.PI / 180; }
     tick(dt, d) { return null; }
   }
 

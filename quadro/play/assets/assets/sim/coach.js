@@ -160,7 +160,7 @@
   }
 
   const GROUND_HITS = ['crashHit_ground', 'crashHit_deck', 'crashHit_roof', 'crashWater', 'crashFlipped'];
-  const OBSTACLES = ['crashTree', 'crashBuilding', 'crashGate', 'crashHit_gate', 'crashSlope', 'crashTreeTop'];
+  const OBSTACLES = ['crashTree', 'crashBuilding', 'crashGate', 'crashHit_gate', 'crashSlope', 'crashTreeTop', 'crashWire', 'crashPylon'];
 
   /** What the pilot did in the last moments before a crash. */
   function crashCause(s, ctx) {

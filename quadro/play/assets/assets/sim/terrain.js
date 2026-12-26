@@ -49,6 +49,58 @@
     mix3(out, C.dryGrass, clamp(n1 * n2 * 1.5 + 0.1, 0, 0.6), out);
   };
 
+  // A real place's data (Terrain.setReal: its far ground, its photos, its forest): sampled bilinearly.
+  // Photos are { w, data (RGBA bytes, north up), x0, z0, size (m) }, their colours linear.
+  const SRGB = new Float32Array(256).map((_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+  /** The photo's colour at (x, z) into out (linear); false outside it. */
+  function photoAt(P, x, z, out) {
+    const fx = (x - P.x0) / P.size * P.w - 0.5, fz = (z - P.z0) / P.size * P.w - 0.5;
+    if (!(fx >= 0 && fz >= 0 && fx < P.w - 1 && fz < P.w - 1)) return false;
+    const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, d = P.data, w4 = P.w * 4;
+    for (let c = 0; c < 3; c++) {
+      const k = j * w4 + i * 4 + c;
+      out[c] = (SRGB[d[k]] * (1 - u) + SRGB[d[k + 4]] * u) * (1 - v) + (SRGB[d[k + w4]] * (1 - u) + SRGB[d[k + w4 + 4]] * u) * v;
+    }
+    return true;
+  }
+  /** A square grid ({ n, size, a: values, row 0 north }) at (x, z), bilinear, edges clamped. */
+  function gridAt(G, x, z) {
+    const s = (G.n - 1) / G.size, fx = clamp((x + G.size / 2) * s, 0, G.n - 1.0001), fz = clamp((z + G.size / 2) * s, 0, G.n - 1.0001);
+    const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, a = G.a, k = j * G.n + i;
+    return (a[k] * (1 - u) + a[k + 1] * u) * (1 - v) + (a[k + G.n] * (1 - u) + a[k + G.n + 1] * u) * v;
+  }
+
+  /** A real place's map: its ground the measured one (swissALTI3D: the saved grid, the far ground
+   *  with it), its colours the aerial photo (SWISSIMAGE), its trees where swissTLM3D has forest,
+   *  its buildings and power lines (structures.js real); tools/make-real-map.mjs makes its data
+   *  (maps/<id>.js, maps/<id>-photos.js). The pad at LV95 (E, N); [o]: the rest (the sun the
+   *  photo's, the air; heading: the way the drone faces at the start, compass degrees, at the
+   *  place's sight). Without its data (tests, an old browser) the land is flat. */
+  function realMap(name, E, N, o = {}) {
+    return Object.assign({
+      name, real: { E, N },
+      seed: 1000,
+      water: -1000,
+      erosion: 0, smooth: true, // (measured: no rain on it, but the smooth surface between vertices)
+      detail: 0.5, rockDetail: 0.8, texture: 0.45, // (the photo has its own detail: the close-up's only a touch)
+      // the photos' midday summer sun: high, from the south
+      sun: [-0.25, 0.8, 0.55],
+      skyTop: 0x2f6fd6, skyHorizon: 0xc6daf0, fog: 0xc9d9ea, fogDensity: 0.00018,
+      sunColor: 0xfff6ea, cloudCover: 0.3,
+      raw(N, x, z, T) { return T.far ? gridAt(T.far, x, z) : 0; },
+      color(N, x, z, h, slope, out, T) {
+        if (T && T.photos && (photoAt(T.photos.near, x, z, out) || photoAt(T.photos.far, x, z, out))) return out;
+        return mix3(C.grass3, C.rock, smoothstep(0.35, 0.6, slope), out);
+      },
+      vegetation(N, x, z, h, slope, rnd, T) {
+        if (!T || !T.trees || slope > 0.6) return null;
+        const p = gridAt(T.trees, x, z) / 255;
+        return rnd < p * 0.9 ? (N.n2(x / 60, z / 60) > -0.6 ? 'pine' : 'broad') : null; // (spruce, a few broadleaves)
+      },
+      buildings: 0,
+    }, o);
+  }
+
   const MAPS = {
     hills: {
       name: 'Green Hills',
@@ -267,6 +319,23 @@
       },
       buildings: 3,
     },
+    // Real places (swisstopo's free geodata: realMap, tools/real-maps): the pad's spot in LV95
+    // metres; the sun the photo's (its shadows). (Places whose far ground, 7 km round, stays in
+    // Switzerland: swisstopo's data ends at the border.)
+    // Lauterbrunnen, Bernese Oberland: the meadows of the valley floor between the cliffs, 805 m
+    // above the sea; the photo's afternoon sun from the west-south-west (the west wall's shadow
+    // on the floor).
+    lauterbrunnen: realMap('Lauterbrunnen', 2636240, 1158760, { seed: 4646, sun: [-0.61, 0.71, 0.35] }),
+    // Kleine Scheidegg (2030 m): the Eiger's north face 2 km away, the Jungfrau railway's station.
+    eiger: realMap('Eiger', 2640184, 1159576, { seed: 3967, fogDensity: 0.00012, heading: 106 }),
+    // The Aletsch Glacier at Konkordiaplatz (2670 m): on the ice where its streams meet.
+    aletsch: realMap('Aletsch Glacier', 2645238, 1150173, { seed: 2670, fogDensity: 0.00012, heading: 160 }),
+    // Gruyères (Fribourg): a field below the hill of the medieval town and its castle.
+    gruyeres: realMap('Gruyères', 2572918, 1158815, { seed: 1663, heading: 350 }),
+    // Schwägalp (1310 m): the pasture under Säntis's north face, its cable car's valley station.
+    saentis: realMap('Säntis', 2741804, 1235317, { seed: 2502, heading: 101 }),
+    // Creux du Van (Jura): the pasture 60 m from the rim of the rock amphitheatre, 1440 m.
+    creuxduvan: realMap('Creux du Van', 2545867, 1198006, { seed: 1463, heading: 350 }),
     canyon: {
       name: 'Desert Canyon',
       detail: 0.5, rockDetail: 1.5, // (sand: smooth; the walls: layered rock)
@@ -564,11 +633,12 @@
    *  logarithmic depth (desktop GPUs only, see main.js tiledGpu); meshStride: the terrain mesh
    *  drawn with every nth vertex; lowShader: the ground's cheaper shader (one sample each, no
    *  bump); fineGrid: the smooth ground's grid near the drone (cells a side); grass: tufts'
-   *  radius (m; 0: none); treeSpacing (m), treeDist (the farthest drawn as trees, m) and treeEdge (past it, every other one as a few triangles, to there; 0: none); treeDetail: the near trees branch by branch (world.js TREE_GEO_DETAIL); minimap (px); groundTex: the ground's photo textures' size (px; 0: none). */
+   *  radius (m; 0: none); treeSpacing (m), treeDist (the farthest drawn as trees, m) and treeEdge (past it, every other one as a few triangles, to there; 0: none); treeDetail: the near trees branch by branch (world.js TREE_GEO_DETAIL); minimap (px); groundTex: the ground's photo textures' size (px; 0: none); photo: a real map's
+   *  aerial photo's (px, at most). */
   const QUALITY = {
-    low:    { dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  treeEdge: 0,    treeDetail: false, minimap: 512, groundTex: 0    },
-    medium: { dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  treeEdge: 1500, treeDetail: false, minimap: 768, groundTex: 512  },
-    high:   { dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, treeEdge: 2600, treeDetail: true, minimap: 768, groundTex: 1024 },
+    low:    { photo: 1024, dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  treeEdge: 0,    treeDetail: false, minimap: 512, groundTex: 0    },
+    medium: { photo: 2048, dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  treeEdge: 1500, treeDetail: false, minimap: 768, groundTex: 512  },
+    high:   { photo: 4096, dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, treeEdge: 2600, treeDetail: true, minimap: 768, groundTex: 1024 },
   };
   /** A quality's settings (an unknown one: high's, as the page defaults to). */
   const qualityOf = (q) => QUALITY[q] || QUALITY.high;
@@ -796,7 +866,7 @@
     /** Surface colour of the land (the map's colouring, then gravel banks and greener floodplains
      *  along the rivers). */
     colorAt(x, z, h, slope, out, e = 0) {
-      this.def.color(this.N, x, z, h, slope, out);
+      this.def.color(this.N, x, z, h, slope, out, this);
       // (rain's work: gullies darker and damper, the debris at their feet paler)
       if (e < -0.05) { const k = Math.min(0.22, -e * 0.09); out[0] *= 1 - k; out[1] *= 1 - k * 0.8; out[2] *= 1 - k * 0.7; }
       else if (e > 0.05) mix3(out, C.scree, Math.min(0.35, e * 0.12), out);
@@ -812,8 +882,10 @@
       return out;
     }
 
-    rawHeight(x, z) {
-      let h = this.baseHeight(x, z);
+    rawHeight(x, z) { return this._flattened(x, z, this.baseHeight(x, z)); }
+
+    /** Ground of height [h] at (x, z) with the levelled spots eased in. */
+    _flattened(x, z, h) {
       for (const f of this.flatten) {
         const d = Math.hypot(x - f.x, z - f.z);
         if (d < f.r1) h = lerp(f.h, h, smoothstep(f.r0, f.r1, d));
@@ -829,7 +901,16 @@
       return h;
     }
 
-    generateHeights(baked) { drain(this.generateHeightsSteps(baked)); }
+    /** A real map's data (world.js, from its saved file and photos): the far ground ({ n, size,
+     *  a }: metres above the pad), the photos (photoAt's) and where trees grow ({ n, size, a }:
+     *  0..255). Before it the land is flat (raw: 0), the pad's height the same either way. */
+    setReal({ far = null, photos = null, trees = null }) {
+      if (far) { this.far = far; this._farCache = null; }
+      if (photos) this.photos = photos;
+      if (trees) this.trees = trees;
+    }
+
+    generateHeights(baked, measured) { drain(this.generateHeightsSteps(baked, measured)); }
 
     /** generateHeights in slices of rows (a generator), so the loader can keep the page responsive.
      *  The grid is the map's own (the land, eroded, with the pad and building sites levelled: the
@@ -837,7 +918,9 @@
      *  saved) or worked out here; then the lesson's levelled spots (the flattens after) on top.
      *  Heights in whole centimetres either way (the saved grid's precision): the same ground
      *  baked or not, so a replay flies on what it was recorded on. */
-    *generateHeightsSteps(baked) {
+    *generateHeightsSteps(baked, measured = null) {
+      // ([measured]: the grid's heights as surveyed, a real map's (tools/bake-real-map.mjs), in
+      // place of the map's own shape; levelled, eroded and eased into the far ground the same)
       const n = this.segs + 1, step = this.size / this.segs;
       this.step = step; this.n = n;
       const extra = this.flatten.splice(this.baseFlattens ?? this.flatten.length);
@@ -846,7 +929,10 @@
         const H = new Float32Array(n * n);
         for (let j = 0; j < n; j++) {
           const z = -this.half + j * step;
-          for (let i = 0; i < n; i++) H[j * n + i] = this.rawHeight(-this.half + i * step, z);
+          for (let i = 0; i < n; i++) {
+            const x = -this.half + i * step;
+            H[j * n + i] = measured ? this._flattened(x, z, measured[j * n + i]) : this.rawHeight(x, z);
+          }
           if (j % 16 === 15) yield;
         }
         this.H = H;
@@ -966,7 +1052,7 @@
         if (j % 32 === 31) yield;
       }
       if (this.def.talus) talus(H, mask, n, step, this.def.talus.deg, this.def.talus.passes);
-      if (!(amount > 0)) { if (this.def.erosion === 0) mask.fill(0); return; } // (paved: no curves either)
+      if (!(amount > 0)) { if (this.def.erosion === 0 && !this.def.smooth) mask.fill(0); return; } // (paved: no curves either)
       const rand = window.QNoise.mulberry32((this.def.seed || 1) * 7919 + 13);
       const drops = Math.round(n * n * 0.3 * amount);
       for (let done = 0; done < drops; done += 8000) {
@@ -1242,7 +1328,7 @@
           const sx = (this.heightAt(px + e, pz) - this.heightAt(px - e, pz)) / (2 * e);
           const sz = (this.heightAt(px, pz + e) - this.heightAt(px, pz - e)) / (2 * e);
           const slope = 1 - 1 / Math.sqrt(1 + sx * sx + sz * sz);
-          let type = this.def.vegetation(this.N, px, pz, h, slope, rnd());
+          let type = this.def.vegetation(this.N, px, pz, h, slope, rnd(), this);
           // nothing in or on the banks of a river; trees line its floodplain
           const rd = this.rivers.length ? this.riverDist(px, pz) : Infinity;
           if (rd < Infinity) {
@@ -1275,23 +1361,24 @@
   // A saved grid (tools/bake-maps.mjs; assets/sim/maps/<id>.js): heights as whole cm, each the
   // step from its left neighbour (a row's first from the row above: small numbers on smooth
   // ground, which pack well) in an Int16Array; erosion in cm (Int16); the mask in 1/255ths
-  // (Uint8). Each array deflated, then base64.
-  /** The three arrays to save, from a generated Terrain (quantized). */
+  // (Uint8). Each array deflated, then base64. The first height is the step from [base] (cm; 0 but
+  // on real maps, whose corner can be hundreds of metres above the pad).
+  /** The three arrays to save, from a generated Terrain (quantized), and the base. */
   function encodeBaked(T) {
     const n = T.n, N = n * n, h = new Int16Array(N), e = new Int16Array(N), m = new Uint8Array(N);
-    const cm = (k) => Math.round(T.H[k] * 100);
+    const cm = (k) => Math.round(T.H[k] * 100), base = Math.abs(cm(0)) > 32767 ? cm(0) : 0;
     for (let k = 0; k < N; k++) {
-      const d = cm(k) - (k % n ? cm(k - 1) : k ? cm(k - n) : 0);
+      const d = cm(k) - (k % n ? cm(k - 1) : k ? cm(k - n) : base);
       if (d > 32767 || d < -32768) throw new Error('height step too big to save');
       h[k] = d; e[k] = Math.round(T.E[k] * 100); m[k] = Math.round(T.M[k] * 255);
     }
-    return { h, e, m };
+    return { h, e, m, base };
   }
   /** The grid from the saved arrays' bytes (inflated): { key, H, E, M }. */
-  function decodeBaked(key, n, hb, eb, mb) {
+  function decodeBaked(key, n, hb, eb, mb, base = 0) {
     const N = n * n, h = new Int16Array(hb.buffer, hb.byteOffset, N), e = new Int16Array(eb.buffer, eb.byteOffset, N);
     const H = new Float32Array(N), E = new Float32Array(N), M = new Float32Array(N);
-    let rowStart = 0, prev = 0;
+    let rowStart = base, prev = 0;
     for (let k = 0; k < N; k++) {
       if (k % n === 0) { rowStart += h[k]; prev = rowStart; } else prev += h[k];
       H[k] = prev / 100; E[k] = e[k] / 100; M[k] = mb[k] / 255;
@@ -1299,5 +1386,35 @@
     return { key, H, E, M };
   }
 
-  window.QTerrain = { Terrain, River, MAPS, lin, CITY, cityCell, drain, tileIndices, tileEdge, TILE_LOD, TILE_HYST, TILE_MORPH, morphHeights, QUALITY, qualityOf, encodeBaked, decodeBaked };
+  /** A real map's far ground from its saved bytes (inflated: whole decimetres, each the step from
+   *  its left neighbour, a row's first from the row above; tools/bake-real-map.mjs): { n, size, a }. */
+  function decodeFar(n, size, bytes) {
+    const d = new Int16Array(bytes.buffer, bytes.byteOffset, n * n), a = new Float32Array(n * n);
+    let row = 0, prev = 0;
+    for (let k = 0; k < n * n; k++) {
+      if (k % n === 0) { row += d[k]; prev = row; } else prev += d[k];
+      a[k] = prev / 10;
+    }
+    return { n, size, a };
+  }
+
+  /** A saved map file's object (window.QBakedMaps[id]: tools/bake-maps.mjs, bake-real-map.mjs)
+   *  decoded: decodeBaked's grid, and a real map's far ground, forest, buildings and power lines.
+   *  [inflate]: a base64 deflate-raw field to its bytes (the page: DecompressionStream; Node: zlib). */
+  async function decodeMapFile(b, inflate) {
+    const bb = b.buildings;
+    const [h, e, m, fh, tm, bv, bt, bn, bc] = await Promise.all([inflate(b.h), inflate(b.e), inflate(b.m), b.far && inflate(b.far.h), b.trees && inflate(b.trees.m),
+      bb && inflate(bb.v), bb && inflate(bb.t), bb && inflate(bb.n), bb && inflate(bb.c)]);
+    const out = decodeBaked(b.key, b.n, h, e, m, b.base || 0);
+    // a real map's far ground and its forest (tools/bake-real-map.mjs)
+    if (fh) out.far = decodeFar(b.far.n, b.far.size, fh);
+    if (tm) out.trees = { n: b.trees.n, size: b.trees.size, a: tm };
+    // its buildings and power lines (structures.js real)
+    const view = (A, u) => new A(u.buffer, u.byteOffset, u.byteLength / A.BYTES_PER_ELEMENT);
+    if (bb) out.buildings = { count: bb.count, kinds: bb.kinds, v: view(Int16Array, bv), t: view(Uint16Array, bt), n: view(Uint16Array, bn), c: bc };
+    if (b.power) out.power = b.power;
+    return out;
+  }
+
+  window.QTerrain = { Terrain, River, MAPS, photoAt, gridAt, lin, CITY, cityCell, drain, tileIndices, tileEdge, TILE_LOD, TILE_HYST, TILE_MORPH, morphHeights, QUALITY, qualityOf, encodeBaked, decodeBaked, decodeFar, decodeMapFile };
 })();

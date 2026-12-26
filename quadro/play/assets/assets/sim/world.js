@@ -191,27 +191,79 @@
   /** The map's saved grid (assets/sim/maps/<id>.js, tools/bake-maps.mjs), decoded: { key, H, E,
    *  M }; null when it can't be had (no file, no DecompressionStream: the grid is then worked
    *  out, the same numbers, slower). */
+  /** Loads an optional script of the sim (loader.js: its failing to load is no fatal error),
+   *  stamped with the page's version (?v=) so a cached old one isn't used. */
+  function loadScript(src) {
+    return new Promise((res, rej) => {
+      const el = document.createElement('script'), v = new URLSearchParams(location.search).get('v');
+      el.src = src + (v ? '?v=' + encodeURIComponent(v) : '');
+      el.dataset.optional = '1';
+      el.onload = res; el.onerror = () => rej(new Error(src + ' did not load'));
+      document.head.appendChild(el);
+    });
+  }
+
   async function bakedMap(id) {
     window.QBakedMaps = window.QBakedMaps || {};
-    if (!window.QBakedMaps[id]) {
-      await new Promise((res, rej) => {
-        const el = document.createElement('script'), v = new URLSearchParams(location.search).get('v');
-        el.src = 'maps/' + id + '.js' + (v ? '?v=' + encodeURIComponent(v) : '');
-        el.dataset.optional = '1'; // (loader.js: its failing to load is no fatal error)
-        el.onload = res; el.onerror = () => rej(new Error('maps/' + id + '.js did not load'));
-        document.head.appendChild(el);
-      });
-    }
+    if (!window.QBakedMaps[id]) await loadScript('maps/' + id + '.js');
     const b = window.QBakedMaps[id];
-    const inflate = async (b64) => {
+    delete window.QBakedMaps[id]; // (its strings: the next flight loads the file again, from the cache)
+    return window.QTerrain.decodeMapFile(b, async (b64) => {
       const bin = atob(b64), u = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
       const out = new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate-raw')));
       return new Uint8Array(await out.arrayBuffer());
+    });
+  }
+
+  /** A real map's photos (maps/<id>-photos.js: data: URLs, over the detailed grid and the far
+   *  ground: tools/real-maps/swiss.py; as data: URLs because a page from file:// (Android's WebView)
+   *  may not draw nor read the pixels of a file:// image): textures for the ground's shader ([size]
+   *  px the near one at most) and smaller copies of their pixels for Terrain.colorAt (the vertices'
+   *  colours, the minimap, the photo textures' choice of soil, grass or rock). Null when they can't
+   *  be had. */
+  async function realPhotos(id, size, T) {
+    const load = async (src) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      return img;
     };
-    const [h, e, m] = await Promise.all([inflate(b.h), inflate(b.e), inflate(b.m)]);
-    delete window.QBakedMaps[id]; // (its strings: the next flight loads the file again, from the cache)
-    return window.QTerrain.decodeBaked(b.key, b.n, h, e, m);
+    try {
+      window.QMapPhotos = window.QMapPhotos || {};
+      if (!window.QMapPhotos[id]) await loadScript('maps/' + id + '-photos.js');
+      const urls = window.QMapPhotos[id];
+      delete window.QMapPhotos[id]; // (its strings: the images keep what they need)
+      const [near, far] = await Promise.all([load(urls.near), load(urls.far)]);
+      // (a canvas whose pixels are read back lives in memory, not on the GPU: only the small copies
+      // the colours are sampled from; a texture smaller than its photo is a plain canvas)
+      const canvas = (img, w, read) => {
+        const c = document.createElement('canvas');
+        c.width = c.height = w;
+        const g = c.getContext('2d', read ? { willReadFrequently: true } : undefined);
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(img, 0, 0, w, w);
+        return { c, data: read ? g.getImageData(0, 0, w, w).data : null };
+      };
+      const half = T.half, farHalf = T.extent;
+      const pn = canvas(near, 1024, true), pf = canvas(far, 512, true);
+      const tex = (img, w) => {
+        // (the near photo at 1024 is the copy already made for its colours)
+        const t = new THREE.Texture(img.naturalWidth <= w ? img : img === near && w === 1024 ? pn.c : canvas(img, w, false).c);
+        t.colorSpace = THREE.SRGBColorSpace; t.flipY = false;
+        t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+        t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+        t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
+        return t;
+      };
+      return {
+        photos: { near: { w: 1024, data: pn.data, x0: -half, z0: -half, size: 2 * half }, far: { w: 512, data: pf.data, x0: -farHalf, z0: -farHalf, size: 2 * farHalf } },
+        tex: { near: tex(near, size), far: tex(far, Math.min(size, 2048)), nearRect: new THREE.Vector3(-half, -half, 1 / (2 * half)), farRect: new THREE.Vector3(-farHalf, -farHalf, 1 / (2 * farHalf)) },
+      };
+    } catch (e) {
+      console.warn('map photos:', e && e.message);
+      return null;
+    }
   }
 
   const groundTexCache = {};
@@ -222,15 +274,7 @@
   function groundTextures(size) {
     if (groundTexCache[size]) return groundTexCache[size];
     return (groundTexCache[size] = (async () => {
-      if (!window.QGroundTex) {
-        await new Promise((res, rej) => {
-          const el = document.createElement('script'), v = new URLSearchParams(location.search).get('v');
-          el.src = 'ground-tex.js' + (v ? '?v=' + encodeURIComponent(v) : '');
-          el.dataset.optional = '1'; // (loader.js: its failing to load is no fatal error)
-          el.onload = res; el.onerror = () => rej(new Error('ground-tex.js did not load'));
-          document.head.appendChild(el);
-        });
-      }
+      if (!window.QGroundTex) await loadScript('ground-tex.js');
       const L = window.QGroundTex.layers, one = size * size * 4;
       const cv = document.createElement('canvas');
       cv.width = cv.height = size;
@@ -982,14 +1026,27 @@
     /** The height grid: the map's saved one when the page can have it (loaded while the loading
      *  screen shows: the loader awaits the promise this yields), else worked out. */
     *_heightsSteps() {
-      let baked = null;
+      let baked = null, ph = null;
       if (!this._sync && typeof DecompressionStream === 'function' && typeof document !== 'undefined' && typeof Image === 'function') {
+        // (a real map's photos load alongside its grid, not after it)
+        const pp = this.terrain.def.real ? realPhotos(this.terrain.id, qualityOf(this.quality).photo || 2048, this.terrain).then((v) => { ph = { v }; }) : null;
         let got;
         const p = bakedMap(this.terrain.id).then((v) => { got = { v }; }, (e) => { console.warn('saved map:', e && e.message); got = { v: null }; });
         while (!got) yield p;
         baked = got.v;
+        // a real map: its far ground and forest came with the grid; its photos now
+        if (baked && (baked.far || baked.trees)) this.terrain.setReal(baked);
+        if (pp) while (!ph) yield pp;
       }
       yield* this.terrain.generateHeightsSteps(baked);
+      // a real map is its saved grid: without it (the file not loaded, made for another pad, no
+      // DecompressionStream) the land is flat, and its photos, houses and pylons would lie on
+      // a plain - no flight there, and the pilot is told why
+      if (this.terrain.def.real && !this._sync) {
+        if (!this.terrain.baked) throw new Error(window.QI18n.t('mapMissing'));
+        if (baked.buildings || baked.power) this.realObjects = { buildings: baked.buildings, power: baked.power };
+        if (ph && ph.v) { this.terrain.setReal(ph.v); this.photoTex = ph.v.tex; }
+      }
     }
 
     /** The whole build at once (tests, tools): nothing waited for (no photo textures, no saved map). */
@@ -1027,6 +1084,7 @@
         step('objects', tr('loadObjects'), 3, () => {
           this._setupWater(); this._setupBuildings();
           if (this.def.structures) window.QStructures.build(this, this.def.structures);
+          if (this.realObjects) window.QStructures.real(this, this.realObjects);
           this._setupPad(0, 0, '#ffb020'); this._setupCones();
         }),
         step('trees', tr('loadTrees'), 12, () => this._setupVegetation()),
@@ -1267,8 +1325,9 @@
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 });
       const low = qualityOf(this.quality).lowShader, tex = detailTexture(), amt = this.terrain.def.detail ?? 1, rockAmt = this.terrain.def.rockDetail ?? (this.terrain.def.detail ?? 1);
       const F = this.fine, G = !low && this.groundTex;
-      mat.defines = Object.assign(mat.defines || {}, low ? { QLOW: '' } : {}, fine ? { QFINE: '' } : {}, G ? { QTEX: '' } : {});
-      mat.customProgramCacheKey = () => 'terrain' + (low ? '-low' : '') + (fine ? '-fine' : '') + (G ? '-tex' : '');
+      const P = this.photoTex;
+      mat.defines = Object.assign(mat.defines || {}, low ? { QLOW: '' } : {}, fine ? { QFINE: '' } : {}, G ? { QTEX: '' } : {}, P ? { QPHOTO: '' } : {});
+      mat.customProgramCacheKey = () => 'terrain' + (low ? '-low' : '') + (fine ? '-fine' : '') + (G ? '-tex' : '') + (P ? '-photo' : '');
       mat.onBeforeCompile = (sh) => {
         if (G) {
           Object.assign(sh.uniforms, {
@@ -1277,6 +1336,7 @@
             qGAmt: { value: this.terrain.def.texture ?? 1 }, qGRef: { value: groundRefs(!!this.terrain.def.structures) },
           });
         }
+        if (P) Object.assign(sh.uniforms, { tPhotoN: { value: P.near }, tPhotoF: { value: P.far }, qPhotoN: { value: P.nearRect }, qPhotoF: { value: P.farRect } });
         sh.uniforms.tDetail = { value: tex };
         sh.uniforms.tNoise = { value: noiseTexture() };
         sh.uniforms.qAmt = { value: amt };
@@ -1296,7 +1356,7 @@
         sh.vertexShader = vs
           .replace(start, start + (fine ? '' : '\nqMorphTo(transformed);') + '\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);' + (G ? '\nqGroundWeights(vColor.rgb);' : ''));
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\nuniform vec4 qFine;\n' + NOISE_TEX_GLSL + TERRAIN_DETAIL_GLSL + (G ? GROUND_TEX_FRAG_GLSL : ''))
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\nuniform vec4 qFine;\n' + (P ? 'uniform sampler2D tPhotoN, tPhotoF;\nuniform vec3 qPhotoN, qPhotoF;\n' : '') + NOISE_TEX_GLSL + TERRAIN_DETAIL_GLSL + (G ? GROUND_TEX_FRAG_GLSL : ''))
           .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
             #ifndef QFINE
               // (the fine mesh is drawn here)
@@ -1304,6 +1364,17 @@
             #endif`)
           .replace('#include <color_fragment>', `#include <color_fragment>
             float qNear = 0.0, qSteep = 0.0; vec3 qN = vec3(0.0, 1.0, 0.0);
+            #ifdef QPHOTO
+            {
+              // a real map: the aerial photos for its colours (the near one over the detailed
+              // grid, faded into the far one over its last 60 m), both sampled everywhere (their
+              // mipmaps need the derivatives outside any branch)
+              vec2 uN = (vWPos.xz - qPhotoN.xy) * qPhotoN.z, uF = (vWPos.xz - qPhotoF.xy) * qPhotoF.z;
+              vec3 cN = texture2D(tPhotoN, clamp(uN, 0.0, 1.0)).rgb, cF = texture2D(tPhotoF, clamp(uF, 0.0, 1.0)).rgb;
+              float edge = min(min(uN.x, 1.0 - uN.x), min(uN.y, 1.0 - uN.y)) / qPhotoN.z;
+              diffuseColor.rgb = mix(cF, cN, smoothstep(0.0, 60.0, edge)) * 1.25;
+            }
+            #endif
             {
               float dist = length(vWPos - cameraPosition);
               float n1 = qtnoise4(vWPos.xz * 0.08).r;
@@ -1766,16 +1837,28 @@
         const surf = r.base + r.rise * (1 - au / r.across);
         if (surf <= y + 0.05 && surf > h) h = surf;
       }
-      // moving platforms (lessons' boats): objects that can say how high their top is at (x, z)
+      // moving platforms (lessons' boats), a real map's buildings: objects that can say how high
+      // their top is at (x, z) (the highest no higher than y)
       for (const c of this.custom) {
-        const s = c.surfaceAt ? c.surfaceAt(x, z) : null;
+        const s = c.surfaceAt ? c.surfaceAt(x, z, y) : null;
         if (s != null && s <= y + 0.05 && s > h) h = s;
       }
       return h;
     }
 
     collide(pos, radius) {
-      for (const c of this.custom) { const h = c.collide(pos, radius); if (h) return h; }
+      // every custom object, not the first that touches: a real map's houses come before its power
+      // lines, and a drone grazing a roof must still catch in the wire over it. A wire wins (it
+      // crashes), else the deepest contact (copied: some share world._hit)
+      let best = null;
+      for (const c of this.custom) {
+        const h = c.collide(pos, radius);
+        if (!h || (best && (best.kind === 'wire' || (h.kind !== 'wire' && h.depth <= best.depth)))) continue;
+        best = Object.assign(this._best || (this._best = {}), h); // (made once)
+        if (h.vx === undefined) { best.vx = undefined; best.vz = undefined; }
+        best.custom = true; // (its top holds the drone by its feet: drone.js)
+      }
+      if (best) return best;
       const gx = Math.floor(pos.x / TREE_CELL), gz = Math.floor(pos.z / TREE_CELL);
       for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
         const arr = this.treeGrid.get(treeCellKey(gx + i, gz + j));
@@ -1855,9 +1938,15 @@
 
     /** The top of the highest box (building, rack, crate...) whose footprint holds (x, z) and whose
      *  top is at most [reach] above y while the box is not above the point: the surface a drone's
-     *  contact point at (x, y, z) rests on. -Infinity if none. */
+     *  contact point at (x, y, z) rests on (a real map's roof too). -Infinity if none. */
     solidTopAt(x, y, z, reach) {
       let h = World._topIn(this.colliders, x, y, z, reach, -Infinity);
+      // a real map's buildings (their mesh: its top at x, z no more than reach above the point)
+      for (const c of this.custom) {
+        if (!c.solidTop) continue;
+        const s = c.surfaceAt(x, z, y + reach - 0.05);
+        if (s != null && s > h) h = s;
+      }
       for (const g of this.colliderGroups) {
         if (x < g.min.x || x > g.max.x || z < g.min.z || z > g.max.z || y < g.min.y || y > g.max.y + reach) continue;
         h = World._topIn(g.list, x, y, z, reach, h);

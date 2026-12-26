@@ -620,8 +620,10 @@
         }
         // (on the ground too: there the up stick took the climb rate back, the drone hopped off the
         // grass and touched down again for as long as it was held, and never disarmed)
+        // It comes down at its own descent rate (at most 4 m/s) while high, 1.5 m/s for the last 20 m:
+        // at 1.5 m/s all the way the pack ran empty on the way down from a mountain (150 m up).
         if (this.forceLand && p.djiFirmware) {
-          tvy = Math.min(tvy, -1.5);
+          tvy = Math.min(tvy, (this.agl ?? 0) > 20 ? -Math.min(4, p.gpsDescentRate ?? TUNING.gpsDescentRate) : -1.5);
           this.altHoldActive = false;
         }
         if (rth && !this.forceLand) {
@@ -880,7 +882,8 @@
       // filtered voltage for warnings (like a flight controller's averaged vbat), so a short
       // sag on a punch doesn't trigger LOW BATTERY on a nearly full pack
       this.vFilt += (this.voltage - this.vFilt) * Math.min(1, dt / 3);
-      if (this.soc <= 0 && this.armed) { this.motorCmd.fill(0); }
+      // an emptying pack: the thrust fades over its last 2 % (the voltage collapses), to none at 0
+      if (this.soc < 0.02 && this.armed) { const k = this.soc / 0.02; for (let i = 0; i < 4; i++) this.motorCmd[i] *= k; }
       const vf = this.voltage / this.vref;
 
       // wind (log profile with height above ground; gusts)
@@ -1086,56 +1089,65 @@
       }
 
       // ---- obstacles
-      let hit = world.collide(this.pos, p.arm * 1.6);
-      // a deck (the boat) met from above holds the drone up by its feet, not by the whole sphere
-      // round it (which floated an Inspire 36 cm over the deck): the contact begins where the
-      // feet ([Drone.FOOT] below the centre) reach the top
-      if (hit && hit.kind === 'boat' && hit.ny > 0.7) {
-        const d2 = hit.depth - (p.arm * 1.6 - Drone.FOOT);
-        if (d2 <= 0) hit = null;
-        else hit.depth = d2;
-      }
-      if (hit) {
-        const vn = this.vel.x * hit.nx + this.vel.y * hit.ny + this.vel.z * hit.nz;
-        // standing on a roof / gate top: behaves like ground. Not a tree: the props catch in the
-        // branches, so coming down onto one is a crash unless it is a mere brush
-        const top = hit.ny > 0.7 && hit.kind !== 'tree';
-        if (hit.kind === 'tree' && hit.ny > 0.5 && vn < -TUNING.canopySnagSpeed && !this.crashed) this.crashAs('crashTreeTop');
-        if (top) {
-          this.onGround = true;
-          if (vn < 0) {
-            Fw.y -= roofDamp;
-            const what = hit.kind === 'gate' ? 'gate' : hit.kind === 'boat' ? 'deck' : 'roof';
-            if (-vn > p.crashSpeed && !this.crashed) this.crashAs('crashHit_' + what, { v: (-vn).toFixed(1) });
-            // inelastic contact: cancel the approach velocity, Coulomb-like friction on the rest,
-            // relative to the surface (a moving deck carries the drone along: hit.vx / hit.vz)
-            this.vel.x -= vn * hit.nx; this.vel.y -= vn * hit.ny; this.vel.z -= vn * hit.nz;
-            const svx = hit.vx || 0, svz = hit.vz || 0, rx = this.vel.x - svx, rz = this.vel.z - svz;
-            const fr = Math.min(1, dt * 0.7 * G / Math.max(0.05, Math.hypot(rx, rz)));
-            this.vel.x -= rx * fr; this.vel.z -= rz * fr;
-          }
-        } else if (vn < 0) {
-          const speed = -vn;
-          if (speed > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crashAs(hit.kind === 'tree' ? 'crashTree' : hit.kind === 'gate' ? 'crashGate' : 'crashBuilding');
-          // impacts bounce with a little restitution; resting/sliding contact (steep roofs, walls)
-          // only cancels the approach velocity. Coulomb friction acts on the tangential velocity,
-          // so the drone slides off slopes steeper than atan(mu) instead of sticking to them.
-          const jn = speed * (speed > 0.5 ? 1.3 : 1);
-          this.vel.x += jn * hit.nx; this.vel.y += jn * hit.ny; this.vel.z += jn * hit.nz;
-          const vn2 = this.vel.x * hit.nx + this.vel.y * hit.ny + this.vel.z * hit.nz;
-          const tx = this.vel.x - vn2 * hit.nx, ty = this.vel.y - vn2 * hit.ny, tz = this.vel.z - vn2 * hit.nz;
-          const vt = Math.hypot(tx, ty, tz);
-          if (vt > 1e-9) {
-            const f = Math.min(1, TUNING.groundFriction * jn / vt);
-            this.vel.x -= tx * f; this.vel.y -= ty * f; this.vel.z -= tz * f;
-          }
-          if (this.crashed) this.vel.multiplyScalar(0.3);
-          if (speed > 0.5) {
-            const kick = Math.min(1, speed / 4);
-            this.w.multiplyScalar(0.5).add(this._kick.set(gauss() * 8 * kick, gauss() * 4 * kick, gauss() * 8 * kick));
-          }
+      // up to three contacts a step, each pushed out before the next is looked for: into an inside
+      // corner (two walls) the one resolved alone let the other push the drone through it
+      for (let pass = 0; pass < 3; pass++) {
+        let hit = world.collide(this.pos, p.arm * 1.6);
+        // a deck (the boat, a real map's roof) met from above holds the drone up by its feet, not by
+        // the whole sphere round it (which floated an Inspire 36 cm over the deck): the contact
+        // begins where the feet ([Drone.FOOT] below the centre) reach the top. (A box house's top:
+        // world.solidTopAt, its contact points.)
+        if (hit && (hit.kind === 'boat' || (hit.kind === 'building' && hit.custom)) && hit.ny > 0.7) {
+          const d2 = hit.depth - (p.arm * 1.6 - Drone.FOOT);
+          if (d2 <= 0) hit = null;
+          else hit.depth = d2;
         }
-        this.pos.x += hit.nx * hit.depth; this.pos.y += hit.ny * hit.depth; this.pos.z += hit.nz * hit.depth;
+        if (hit) {
+          const vn = this.vel.x * hit.nx + this.vel.y * hit.ny + this.vel.z * hit.nz;
+          // standing on a roof / gate top: behaves like ground. Not a tree: the props catch in the
+          // branches, so coming down onto one is a crash unless it is a mere brush
+          const top = hit.ny > 0.7 && hit.kind !== 'tree' && hit.kind !== 'wire';
+          // a power line: the props catch in it, however slowly they meet it
+          if (hit.kind === 'wire' && !this.crashed) this.crashAs('crashWire');
+          if (hit.kind === 'tree' && hit.ny > 0.5 && vn < -TUNING.canopySnagSpeed && !this.crashed) this.crashAs('crashTreeTop');
+          if (top) {
+            this.onGround = true;
+            if (vn < 0) {
+              Fw.y -= roofDamp;
+              const what = hit.kind === 'gate' ? 'gate' : hit.kind === 'boat' ? 'deck' : 'roof';
+              if (-vn > p.crashSpeed && !this.crashed) this.crashAs('crashHit_' + what, { v: (-vn).toFixed(1) });
+              // inelastic contact: cancel the approach velocity, Coulomb-like friction on the rest,
+              // relative to the surface (a moving deck carries the drone along: hit.vx / hit.vz)
+              this.vel.x -= vn * hit.nx; this.vel.y -= vn * hit.ny; this.vel.z -= vn * hit.nz;
+              const svx = hit.vx || 0, svz = hit.vz || 0, rx = this.vel.x - svx, rz = this.vel.z - svz;
+              const fr = Math.min(1, dt * 0.7 * G / Math.max(0.05, Math.hypot(rx, rz)));
+              this.vel.x -= rx * fr; this.vel.z -= rz * fr;
+            }
+          } else if (vn < 0) {
+            const speed = -vn;
+            if (speed > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crashAs(hit.kind === 'tree' ? 'crashTree' : hit.kind === 'gate' ? 'crashGate' : hit.kind === 'pylon' ? 'crashPylon' : 'crashBuilding');
+            // impacts bounce with a little restitution; resting/sliding contact (steep roofs, walls)
+            // only cancels the approach velocity. Coulomb friction acts on the tangential velocity,
+            // so the drone slides off slopes steeper than atan(mu) instead of sticking to them.
+            const jn = speed * (speed > 0.5 ? 1.3 : 1);
+            this.vel.x += jn * hit.nx; this.vel.y += jn * hit.ny; this.vel.z += jn * hit.nz;
+            const vn2 = this.vel.x * hit.nx + this.vel.y * hit.ny + this.vel.z * hit.nz;
+            const tx = this.vel.x - vn2 * hit.nx, ty = this.vel.y - vn2 * hit.ny, tz = this.vel.z - vn2 * hit.nz;
+            const vt = Math.hypot(tx, ty, tz);
+            if (vt > 1e-9) {
+              const f = Math.min(1, TUNING.groundFriction * jn / vt);
+              this.vel.x -= tx * f; this.vel.y -= ty * f; this.vel.z -= tz * f;
+            }
+            if (this.crashed) this.vel.multiplyScalar(0.3);
+            if (speed > 0.5) {
+              const kick = Math.min(1, speed / 4);
+              this.w.multiplyScalar(0.5).add(this._kick.set(gauss() * 8 * kick, gauss() * 4 * kick, gauss() * 8 * kick));
+            }
+          }
+          this.pos.x += hit.nx * hit.depth; this.pos.y += hit.ny * hit.depth; this.pos.z += hit.nz * hit.depth;
+        }
+        // (a tree is no wall: its branches catch the props; once is enough)
+        if (!hit || hit.kind === 'tree') break;
       }
 
       // out along the surface's normal (a vertical depth d is d * ny from a plane: off a cliff
