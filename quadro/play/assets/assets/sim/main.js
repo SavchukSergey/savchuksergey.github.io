@@ -99,6 +99,12 @@
       lastErr = ''; // (lost again later: said again, though within the repeat filter's 10 s)
       send({ t: 'event', e: 'gfxRestored', msg: '' }); // the app takes its "graphics lost" banner down
     });
+    // ultra: the scene through the post chain (post.js); without it if it can't be made
+    post = null;
+    if (Q.post && window.QPost) {
+      try { post = window.QPost.create(THREE, renderer); } catch (e) { console.error(e); post = null; }
+    }
+    state.post = post; // (window.__sim.post: its exposure for a look)
     camera.near = 0.05;
     camera.far = logDepth ? 12000 : 6000;
     camera.updateProjectionMatrix();
@@ -123,12 +129,15 @@
   });
   overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), overlayMat));
 
+  let post = null; // the post chain (ultra quality: post.js)
+  const tmpSize = new THREE.Vector2();
   function resize() {
     if (!renderer) return;
     const w = window.innerWidth, h = window.innerHeight;
     const cap = window.QTerrain.qualityOf(state.quality).dprCap;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap) * state.resScale);
     renderer.setSize(w, h);
+    if (post) { const v = renderer.getDrawingBufferSize(tmpSize); post.setSize(v.x, v.y); }
     camera.aspect = w / h; camera.updateProjectionMatrix();
     overlayMat.uniforms.res.value.set(w, h);
   }
@@ -511,7 +520,7 @@
     state.loading = true;
     window.QI18n.setLang(m.lang); // the app's language for everything the simulator says
     // ids index tables: only known ones (an id like 'constructor' would find Object.prototype's)
-    state.quality = ['low', 'medium', 'high'].includes(m.quality) ? m.quality : 'high';
+    state.quality = ['low', 'medium', 'high', 'ultra'].includes(m.quality) ? m.quality : 'high';
     const mapId = typeof m.map === 'string' && Object.prototype.hasOwnProperty.call(window.QTerrain.MAPS, m.map) ? m.map : 'hills';
     // an id this simulator doesn't know (a page older than the app): flown on the default, but said
     if (m.map !== undefined && mapId !== m.map) reportError(window.QI18n.t('unknownId', { id: String(m.map) }), true);
@@ -560,7 +569,8 @@
         const time = Object.prototype.hasOwnProperty.call(QWorld.TIMES, m.time) ? m.time : 'noon';
         const weather = Object.prototype.hasOwnProperty.call(QWorld.WEATHERS, m.weather) ? m.weather : 'clear';
         const caps = renderer.capabilities;
-        const vertexTextures = caps.maxVertexTextures >= 2 && (caps.isWebGL2 || renderer.extensions.has('OES_texture_float'));
+        // (three.js is WebGL2 only: float textures are core; some GPUs still have too few in the vertex stage)
+        const vertexTextures = caps.maxVertexTextures >= 2;
         // a real map's files (the app downloads them: { map, photos }, each { url, integrity })
         const files = m.files && typeof m.files === 'object' ? m.files : null;
         const world = new World(scene, { map: mapId, quality: state.quality, time, weather, vertexTextures, files });
@@ -597,6 +607,9 @@
         if (m.demo) { state.demoSpeed = Number.isFinite(m.speed) && m.speed > 0 ? Math.min(1, m.speed) : 1; startDemo(m.demo); }
         progress(window.QI18n.t('loadGraphics'), 0.72);
         await yieldUi();
+        useSkyLight(world, scene);
+        // the farthest trees as impostors (drawn once here; the cones stay if it fails)
+        try { world.bakeImpostors(renderer); } catch (e) { console.error(e); }
         let tc = performance.now();
         renderer.compile(scene, camera);
         const tCompile = performance.now() - tc;
@@ -627,6 +640,30 @@
         state.loading = false;
       }
     })();
+  }
+
+  /** Light the scene from its sky (#419): the world's sky light as a PMREM environment map, in
+   *  place of the hemisphere light (glossy parts reflect the sky, the fill light comes from where
+   *  the sky is bright). Made once a flight; on a failure the hemisphere light stays. */
+  function useSkyLight(world, scene) {
+    const sl = world.skyLight;
+    if (!sl) return;
+    world.skyLight = null;
+    let pm = null, tex = null;
+    try {
+      const half = new Uint16Array(sl.data.length);
+      for (let i = 0; i < half.length; i++) half[i] = THREE.DataUtils.toHalfFloat(sl.data[i]);
+      // (half floats: their linear filtering is core in WebGL2, full floats' is an extension)
+      tex = new THREE.DataTexture(half, sl.w, sl.h, THREE.RGBAFormat, THREE.HalfFloatType);
+      tex.mapping = THREE.EquirectangularReflectionMapping;
+      tex.colorSpace = THREE.LinearSRGBColorSpace;
+      tex.magFilter = tex.minFilter = THREE.LinearFilter;
+      tex.needsUpdate = true;
+      pm = new THREE.PMREMGenerator(renderer);
+      scene.environment = pm.fromEquirectangular(tex).texture;
+      if (world.hemi) world.hemi.visible = false;
+    } catch (e) { console.error(e); scene.environment = null; if (world.hemi) world.hemi.visible = true; }
+    finally { if (pm) pm.dispose(); if (tex) tex.dispose(); }
   }
 
   // ------------------------------------------------------------------ camera
@@ -1020,7 +1057,9 @@ load ms  ${perf.load}` : '');
     const tU0 = performance.now();
     updateCamera(dt);
     updateModel();
-    state.world.update(state.paused ? 0 : dt, camera.position, d.pos, d.wind);
+    // (how hard the props blow: their thrust over the drone's weight, none disarmed or crashed)
+    const blow = d.armed && !d.crashed ? Math.min(1.5, (d.motorThrust[0] + d.motorThrust[1] + d.motorThrust[2] + d.motorThrust[3]) / (d.p.mass * 9.81)) : 0;
+    state.world.update(state.paused ? 0 : dt, camera.position, d.pos, d.wind, blow);
 
     // video link degradation (FPV only)
     let noise = 0;
@@ -1033,7 +1072,8 @@ load ms  ${perf.load}` : '');
 
     const tR0 = performance.now();
     renderer.clear();
-    renderer.render(state.scene, camera);
+    if (post) post.render(state.scene, camera, dt);
+    else renderer.render(state.scene, camera);
     if (perf.on) perfFrame(now, tU0 - tP0, tR0 - tU0, performance.now() - tR0);
     if (noise > 0.01) renderer.render(overlayScene, overlayCam);
     if (lerp) { d.pos.copy(state.curPos); d.q.copy(state.curQ); }

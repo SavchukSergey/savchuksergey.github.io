@@ -324,8 +324,8 @@
     // metres; the sun the photo's (its shadows). (Places whose far ground, 7 km round, stays in
     // Switzerland: swisstopo's data ends at the border.)
     // Lauterbrunnen, Bernese Oberland: the meadows of the valley floor between the cliffs, 805 m
-    // above the sea; the photo's afternoon sun from the west-south-west (the west wall's shadow
-    // on the floor).
+    // above the sea; the photo's mid-morning sun from the east-south-east (tools/real-maps/sun.py:
+    // the buildings' shadows).
     lauterbrunnen: realMap('Lauterbrunnen', 2636240, 1158760, { seed: 4646, sun: [0.61, 0.70, 0.37] }),
     // Kleine Scheidegg (2030 m): the Eiger's north face 2 km away, the Jungfrau railway's station.
     eiger: realMap('Eiger', 2640184, 1159576, { seed: 3967, sun: [0.60, 0.71, 0.37], fogDensity: 0.00012, heading: 106 }),
@@ -635,12 +635,15 @@
    *  drawn with every nth vertex; lowShader: the ground's cheaper shader (one sample each, no
    *  bump); fineGrid: the smooth ground's grid near the drone (cells a side); grass: tufts'
    *  radius (m; 0: none); treeSpacing (m), treeDist (the farthest drawn as trees, m) and treeEdge (past it, every other one as a few triangles, to there; 0: none); treeDetail: the near trees branch by branch (world.js TREE_GEO_DETAIL); minimap (px); groundTex: the ground's photo textures' size (px; 0: none); photo: a real map's
-   *  aerial photo's (px, at most). */
+   *  aerial photo's (px, at most); post: the post-processing chain (post.js). */
   const QUALITY = {
-    low:    { photo: 1024, dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  treeEdge: 0,    treeDetail: false, minimap: 512, groundTex: 0    },
-    medium: { photo: 2048, dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  treeEdge: 1500, treeDetail: false, minimap: 768, groundTex: 512  },
-    high:   { photo: 4096, dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, treeEdge: 2600, treeDetail: true, minimap: 768, groundTex: 1024 },
+    low:    { photo: 1024, dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  treeEdge: 0,    treeDetail: false, minimap: 512, groundTex: 0   , post: false },
+    medium: { photo: 2048, dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  treeEdge: 1500, treeDetail: false, minimap: 768, groundTex: 512 , post: false },
+    high:   { photo: 4096, dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, treeEdge: 2600, treeDetail: true, minimap: 768, groundTex: 1024, post: false },
   };
+  // ultra (#424): high, with farther trees, a sharper shadow map, and the post chain (post.js:
+  // bloom, automatic exposure, a grade; its own multisampling, so none on the canvas). For desktops.
+  QUALITY.ultra = Object.assign({}, QUALITY.high, { antialias: false, shadowMap: 4096, treeDist: 1400, treeEdge: 3200, post: true });
   /** A quality's settings (an unknown one: high's, as the page defaults to). */
   const qualityOf = (q) => QUALITY[q] || QUALITY.high;
 
@@ -1315,7 +1318,12 @@
     }
 
     // Vegetation instances: [{type,x,y,z,s,rot}]
-    generateVegetation(quality) {
+    generateVegetation(quality) { return drain(this.generateVegetationSteps(quality)); }
+
+    /** [generateVegetation] in slices: yields after each row of candidate spots (a real map's
+     *  77k of them, five heights each: 0.4-0.5 s on a desktop, far more on a tablet, all at once
+     *  froze the loading screen). Its value: the list. */
+    *generateVegetationSteps(quality) {
       const rnd = mulberry32(this.def.seed * 7 + 3);
       const list = [];
       const spacing = qualityOf(quality).treeSpacing;
@@ -1341,6 +1349,7 @@
           if (this._blocked(px, pz)) continue;
           list.push({ type, x: px, y: h - 0.2, z: pz, s: 0.65 + rnd() * 0.75, rot: rnd() * Math.PI * 2, c: rnd() });
         }
+        yield;
       }
       return list;
     }

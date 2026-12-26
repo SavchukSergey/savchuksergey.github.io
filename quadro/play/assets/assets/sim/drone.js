@@ -30,7 +30,9 @@
       mass: 0.65, arm: 0.08, I: [0.0021, 0.0038, 0.0021],
       fmax: 12.5, tau: 0.024, kq: 0.016, propR: 0.0635, pitchSpeed: 65, // 5x4.3 props at ~30k rpm (6S): a 35-40 m/s quad
       cda: [0.007, 0.02, 0.006], rotorDrag: 0.016,
-      cells: 6, capacity: 1.3, imax: 127, rint: 0.022, iidle: 0.6,
+      // (rint: a 6S pack's ~6.5 mOhm a cell, 0.6 V of sag on a punch; iidle: the electronics and the
+      // motors' losses a hover adds: 8 minutes on a full pack, as a real 5" does)
+      cells: 6, capacity: 1.3, imax: 127, rint: 0.04, iidle: 3.0,
       rateP: [18, 30, 18], rateI: [40, 75, 40],
       angleP: 7, crashSpeed: 7, camTilt: 25, gimbal: false, fovDiag: 150,
       obstacleCrash: 5,           // a carbon freestyle frame shrugs off gate and branch taps
@@ -41,7 +43,8 @@
       mass: 0.32, arm: 0.06, I: [0.0009, 0.0016, 0.0009],
       fmax: 4.8, tau: 0.03, kq: 0.012, propR: 0.038, pitchSpeed: 30,
       cda: [0.012, 0.03, 0.012], rotorDrag: 0.022, // ducts: ~0.7 1/s
-      cells: 4, capacity: 0.85, imax: 63.7, rint: 0.025, iidle: 0.4,
+      // (an 850 mAh 4S: ~11 mOhm a cell, 0.6 V of sag; a ducted whoop hovers about 6 minutes)
+      cells: 4, capacity: 0.85, imax: 63.7, rint: 0.045, iidle: 3.3,
       rateP: [15, 27, 15], rateI: [32, 60, 32],
       angleP: 6.5, crashSpeed: 6, camTilt: 15, gimbal: false, fovDiag: 150,
       obstacleCrash: 5,           // ducted props: a whoop bounces off walls
@@ -169,6 +172,9 @@
     gustAccel: 0.5,               // turbulence rocks the drone: rad/s^2 per m/s of gust strength
     canopySnagSpeed: 0.6,         // coming down onto a tree's canopy faster than this (m/s) catches the props: a crash
     obstacleCrashSpeed: 2.2,      // side impacts with trees / walls / gates faster than this (m/s) break the drone (a preset's obstacleCrash overrides it)
+    skidCrashSpeed: 5,            // armed and sliding along the ground faster than this (m/s): the props strike it, the
+                                  // frame cartwheels (a belly landing at 20 m/s came to rest upright)
+    scrapeCrashSpeed: 6,          // armed and scraping along a wall faster than this (m/s): the props catch on it
     maxContactDepth: 0.15,        // a contact deeper than this (m) is pushed out, not sprung (a hard dive goes 9 cm)
     maxSpin: 250,                 // rad/s: the body rate is held below this
     steepFaceNy: 0.7,             // terrain steeper than this (normal y; ~45 deg) is hit like a wall
@@ -204,6 +210,10 @@
     leeSlope: 0.15,               // upwind ground rising this steeply above the drone = full lee
     leeShelter: 0.7,              // fraction of the mean wind blocked in full lee
     leeGust: 0.6,                 // extra gust strength (x wind speed) in full lee
+    slopeWindDepth: 40,           // the air follows the ground's slope this high above it (m, fading): lift on a
+                                  // windward face, sink down a lee slope (where the flow has not broken away)
+    gustLength: 11,               // gusts' size (m): their time is this over the speed through the air (a hover in
+                                  // 6 m/s of wind: 1.8 s; light wind: slow swells; fast flight cuts through them)
   });
   /** GPS mode's speed at full stick (m/s) for preset [p]. */
   const gpsSpeed = (p) => p.gpsMaxSpeed || p.assistSpeed || TUNING.gpsMaxSpeed;
@@ -378,6 +388,15 @@
         s = Math.max(s, clamp((h - this.pos.y) / d / TUNING.leeSlope, 0, 1));
       }
       return s;
+    }
+
+    /** The ground's slope along the wind under the drone (rise per metre downwind, over 30 m:
+     *  + a windward face, - a lee slope), at most 1 either way. */
+    _windSlope(terrain) {
+      if (this.windSpeed < 0.1) return 0;
+      const ux = this.windBase.x / this.windSpeed, uz = this.windBase.z / this.windSpeed, e = 15;
+      const up = terrain.heightAt(this.pos.x + ux * e, this.pos.z + uz * e), back = terrain.heightAt(this.pos.x - ux * e, this.pos.z - uz * e);
+      return clamp((up - back) / (2 * e), -1, 1);
     }
 
     /** The airframe's inertia with what it carries: a payload slung under the centre adds its
@@ -879,9 +898,11 @@
       this.soc = Math.max(0, 1 - this.mah / (p.capacity * 1000));
       const cellOCV = lipoOCV(this.soc);
       this.voltage = Math.max(p.cells * 2.8, p.cells * cellOCV - this.current * p.rint);
-      // filtered voltage for warnings (like a flight controller's averaged vbat), so a short
-      // sag on a punch doesn't trigger LOW BATTERY on a nearly full pack
-      this.vFilt += (this.voltage - this.vFilt) * Math.min(1, dt / 3);
+      // the voltage the warnings go by: sag-compensated (as Betaflight's vbat_sag_compensation: the
+      // pack's resting voltage, the measured one plus the current times its resistance) and
+      // averaged, so LOW BATTERY means little charge left, not a punch: on the raw voltage a 5"
+      // flown hard warned at 70 % (its real 0.65 V of sag). The OSD's cell voltage still sags.
+      this.vFilt += (this.voltage + this.current * p.rint - this.vFilt) * Math.min(1, dt / 3);
       // an emptying pack: the thrust fades over its last 2 % (the voltage collapses), to none at 0
       if (this.soc < 0.02 && this.armed) { const k = this.soc / 0.02; for (let i = 0; i < 4; i++) this.motorCmd[i] *= k; }
       const vf = this.voltage / this.vref;
@@ -894,6 +915,7 @@
         this._surfN = 10;
         this._surfY = world.surfaceBelow ? world.surfaceBelow(this.pos.x, this.pos.y, this.pos.z) : -Infinity;
         this._leeT = this._lee(terrain);
+        this._slopeT = this._windSlope(terrain);
       }
       const hgt = Math.min(agl, this.pos.y - Math.min(this._surfY, this.pos.y));
       this.hgt = hgt;
@@ -903,8 +925,15 @@
       if (this.shelter < 0) this.shelter = this._leeT; else this.shelter += (this._leeT - this.shelter) * Math.min(1, dt / 0.3);
       const sh = this.shelter;
       const sigma = (this.windSpeed * (0.35 + TUNING.leeGust * sh) + 0.15) * this.turbulence;
-      this.gust.step(dt, sigma, 1.8 - 1.1 * sh);
+      // (Taylor's frozen turbulence: the eddies go by at the speed through the mean wind; rotor air
+      // in the lee is choppier still)
+      const through = Math.hypot(this.vel.x - this.windBase.x, this.vel.y, this.vel.z - this.windBase.z);
+      this.gust.step(dt, sigma, clamp(TUNING.gustLength / Math.max(through, 1), 0.6, 6) * (1 - 0.6 * sh));
       this.wind.copy(this.windBase).multiplyScalar(1 - TUNING.leeShelter * sh).add(this.gust.v).multiplyScalar(hf);
+      // the mean flow follows the ground: up a windward face, down a lee slope it still clings to
+      // (behind a cliff it has broken away: the shelter above, and no sink)
+      const slope = this._slopeT || 0, follow = slope > 0 ? 1 : 1 - sh;
+      this.wind.y += this.windSpeed * (1 - TUNING.leeShelter * sh) * hf * slope * follow * Math.exp(-Math.max(agl, 0) / TUNING.slopeWindDepth);
 
       // relative air velocity in body frame
       const qi = this._qi.copy(this.q).invert();
@@ -998,7 +1027,7 @@
 
       // ---- ground contacts
       this.onGround = false;
-      let impact = 0, impactOn = 'ground', faceHit = 0, roofDamp = 0;
+      let impact = 0, impactOn = 'ground', faceHit = 0, roofDamp = 0, skid = 0;
       const pts = Drone.CONTACTS, tops = world.solidTopAt ? world : null;
       const n = this._n;
       let sunk = 0; // the deepest contact past TUNING.maxContactDepth: pushed out, not sprung
@@ -1057,6 +1086,8 @@
         // mu * normal force the contact slips and the anchor is dragged along. A purely viscous
         // model let a parked drone creep down any slope (3 m/min on 20 deg).
         const tvx = pvx - vn * n.x, tvy = pvy - vn * n.y, tvz = pvz - vn * n.z;
+        const ts = Math.hypot(tvx, tvy, tvz);
+        if (ts > skid) skid = ts;
         let a = this._anchor[k];
         if (!a) a = this._anchor[k] = new V3(px, py, pz);
         let dx = a.x - px, dy = a.y - py, dz = a.z - pz;
@@ -1083,6 +1114,9 @@
       // a cliff or steep slope stops the drone like a wall, not like a (belly) landing
       if (faceHit > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crashAs('crashSlope', { v: faceHit.toFixed(1) });
       if (impact > p.crashSpeed && !this.crashed) this.crashAs('crashHit_' + impactOn, { v: impact.toFixed(1) });
+      // A glancing touch: little speed into the ground, a lot along it. The crash above sees only
+      // the first; the props meet the ground either way (motors stopped, it just slides).
+      if (skid > TUNING.skidCrashSpeed && this.armed && !this.crashed) this.crashAs('crashSkid', { v: skid.toFixed(1) });
       if (this.onGround && this.armed && !this.crashed) {
         const up = this._up.set(0, 1, 0).applyQuaternion(this.q);
         if (up.y < 0.2 && rsum > 0.5) this.crashAs('crashUpsideDown');
@@ -1126,6 +1160,11 @@
           } else if (vn < 0) {
             const speed = -vn;
             if (speed > (this.p.obstacleCrash ?? TUNING.obstacleCrashSpeed) && !this.crashed) this.crashAs(hit.kind === 'tree' ? 'crashTree' : hit.kind === 'gate' ? 'crashGate' : hit.kind === 'pylon' ? 'crashPylon' : 'crashBuilding');
+            // a glancing pass along a wall: little speed into it, the props catch on it all the same
+            if (hit.kind !== 'tree' && this.armed && !this.crashed) {
+              const vt = Math.hypot(this.vel.x - vn * hit.nx, this.vel.y - vn * hit.ny, this.vel.z - vn * hit.nz);
+              if (vt > TUNING.scrapeCrashSpeed) this.crashAs('crashScrape', { v: vt.toFixed(1) });
+            }
             // impacts bounce with a little restitution; resting/sliding contact (steep roofs, walls)
             // only cancels the approach velocity. Coulomb friction acts on the tangential velocity,
             // so the drone slides off slopes steeper than atan(mu) instead of sticking to them.

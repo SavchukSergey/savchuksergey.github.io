@@ -40,6 +40,103 @@
     return { data, size: n, cells };
   }
   let noiseTex = null;
+  /** The sky as light (#419): the radiance of every direction, as an equirectangular picture
+   *  (w x h, linear RGB, rows bottom to top as three.js samples one) for the PMREM environment map
+   *  main.js makes of it. The same sky the dome draws (top to horizon, the haze at the horizon, the
+   *  sun's glow, the clouds' grey) without the sun's disc (the sun is the directional light), and
+   *  below the horizon the ground's bounce. Scaled so its light on a face turned up, and down, is
+   *  as bright as the hemisphere light's was (three.js: an environment's diffuse light is its
+   *  radiance; a hemisphere light's is its colour x intensity / pi): the exposure stays, the light
+   *  gets the sky's direction and hue. [a]: World._atmosphere(); [bounce]: the ground's colour.
+   *  Returns { data: Float32Array (w*h*4), w, h }. */
+  /** The land's shadows for one sun (#420), in slices of rows (a generator): for each of M x M
+   *  points over the square [-half, half]^2, how much of the sun shows over the land toward it
+   *  (0-1 in [out], as bytes): the steepest rise of heightAt toward the sun against the sun's own
+   *  elevation, through a soft edge (the sun's disc, and the grid's coarseness). [light]: toward
+   *  the sun; [maxH]: the highest ground (the march stops once nothing can rise over the line). */
+  function* sunMaskSteps(heightAt, half, M, light, maxH, out, maxD = 7000) {
+    const lh = Math.hypot(light.x, light.z);
+    if (lh < 0.02) { out.fill(255); return; } // (overhead: no land's shadow)
+    const ux = light.x / lh, uz = light.z / lh, sunA = Math.atan2(light.y, lh), cell = 2 * half / M;
+    const tFull = Math.tan(Math.min(1.5, sunA + 0.024)); // (a rise this steep: in full shade, no need to look on)
+    for (let j = 0; j < M; j++) {
+      const z = -half + (j + 0.5) * cell;
+      for (let i = 0; i < M; i++) {
+        const x = -half + (i + 0.5) * cell, h0 = heightAt(x, z) + 1.5;
+        let tmax = -Infinity, d = 1.5 * cell;
+        while (d < maxD) {
+          const t = (heightAt(x + ux * d, z + uz * d) - h0) / d;
+          if (t > tmax) { tmax = t; if (t >= tFull) break; }
+          if ((maxH - h0) / d <= tmax) break; // nothing farther can rise above it
+          d += Math.max(cell * 0.75, d * 0.05); // (5 %: a ridge over 100 m wide is not stepped over)
+        }
+        // the sun's angle over the land's line: under it -> shade, a 2 degree soft edge
+        const e = tmax === -Infinity ? 1 : Math.min(1, Math.max(0, (sunA - Math.atan(tmax) + 0.012) / 0.035));
+        out[j * M + i] = Math.round(255 * e * e * (3 - 2 * e));
+      }
+      if ((j & 15) === 15) yield;
+    }
+  }
+
+  function skyLight(a, bounce, w = 128, h = 64) {
+    const sm = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+    const sd = a.sunDir, up = sm(-0.05, 0.02, sd.y + 0.04);
+    const cover = Math.min(1, Math.max(0, a.cover || 0)) * 0.7, haze = a.haze || 0;
+    const cl = a.cloudLight ?? 1;
+    const hl = Math.max(1e-4, 0.2126 * a.horizon.r + 0.7152 * a.horizon.g + 0.0722 * a.horizon.b);
+    const data = new Float32Array(w * h * 4);
+    // the sky (unscaled) and, as it goes, its light on a face turned up (cosine-weighted)
+    let eR = 0, eG = 0, eB = 0, wsum = 0;
+    for (let j = 0; j < h; j++) {
+      const lat = ((j + 0.5) / h - 0.5) * Math.PI, y = Math.sin(lat), cy = Math.cos(lat);
+      for (let i = 0; i < w; i++) {
+        const lon = ((i + 0.5) / w - 0.5) * 2 * Math.PI, dx = cy * Math.cos(lon), dz = cy * Math.sin(lon);
+        const o = (j * w + i) * 4;
+        if (y < 0) { data[o + 3] = -1; continue; } // (the ground: filled in below)
+        const t = Math.pow(y, 0.45), f = 1 - sm(-0.02, 0.12, y);
+        let r = a.horizon.r + (a.top.r - a.horizon.r) * t, g = a.horizon.g + (a.top.g - a.horizon.g) * t, b = a.horizon.b + (a.top.b - a.horizon.b) * t;
+        r += (a.fog.r - r) * f; g += (a.fog.g - g) * f; b += (a.fog.b - b) * f;
+        const s = Math.max(0, dx * sd.x + y * sd.y + dz * sd.z);
+        // clouds, as the dome's on average: a lit grey over the sky, toward the horizon's colour
+        const c = cover * sm(0, 0.2, y) * 0.9;
+        const k = cl * (0.85 + 0.35 * Math.pow(s, 4)) * 0.8;
+        r += ((0.3 + 0.7 * a.horizon.r) * k * (0.7 + 0.3 * a.sunColor.r) - r) * c;
+        g += ((0.3 + 0.7 * a.horizon.g) * k * (0.7 + 0.3 * a.sunColor.g) - g) * c;
+        b += ((0.3 + 0.7 * a.horizon.b) * k * (0.7 + 0.3 * a.sunColor.b) - b) * c;
+        // the glow round the sun (its disc is the directional light), less behind clouds
+        const gl = (Math.pow(s, 10) * 0.25 + Math.pow(s, 3) * 0.08) * up * (1 - c);
+        r += a.sunColor.r * gl; g += a.sunColor.g * gl; b += a.sunColor.b * gl;
+        r += (a.fog.r - r) * haze; g += (a.fog.g - g) * haze; b += (a.fog.b - b) * haze;
+        // white balance, as a camera's: the light keeps the sky's brightness and direction, but its
+        // hue only halfway to the zenith's deep blue (all of it turned the pad's asphalt navy)
+        const wb = 0.5 * (0.2126 * r + 0.7152 * g + 0.0722 * b) / hl;
+        r = 0.5 * r + a.horizon.r * wb; g = 0.5 * g + a.horizon.g * wb; b = 0.5 * b + a.horizon.b * wb;
+        data[o] = r; data[o + 1] = g; data[o + 2] = b; data[o + 3] = 1;
+        const wt = y * cy; // cos(angle to up) x the texel's solid angle
+        eR += r * wt; eG += g * wt; eB += b * wt; wsum += wt;
+      }
+    }
+    const L = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const hemiI = a.hemiI;
+    const kSky = (L(a.horizon.r, a.horizon.g, a.horizon.b) * hemiI / Math.PI) / Math.max(1e-6, L(eR, eG, eB) / wsum);
+    const gk = Math.min(1, hemiI / 1.15) * hemiI / Math.PI;
+    for (let j = 0; j < h; j++) {
+      const y = Math.sin(((j + 0.5) / h - 0.5) * Math.PI);
+      // the ground: its bounce, through the haze toward the horizon (as far as one sees)
+      const f = 1 - sm(0, 0.15, -y);
+      for (let i = 0; i < w; i++) {
+        const o = (j * w + i) * 4;
+        if (data[o + 3] < 0) {
+          data[o] = bounce.r * gk + (a.fog.r * kSky - bounce.r * gk) * f * 0.5;
+          data[o + 1] = bounce.g * gk + (a.fog.g * kSky - bounce.g * gk) * f * 0.5;
+          data[o + 2] = bounce.b * gk + (a.fog.b * kSky - bounce.b * gk) * f * 0.5;
+        } else { data[o] *= kSky; data[o + 1] *= kSky; data[o + 2] *= kSky; }
+        data[o + 3] = 1;
+      }
+    }
+    return { data, w, h, k: kSky };
+  }
+
   function noiseTexture() {
     if (noiseTex) return noiseTex;
     const d = noiseData(), t = new THREE.DataTexture(d.data, d.size, d.size, THREE.RGBAFormat);
@@ -188,9 +285,6 @@
     });
   }
 
-  /** The map's saved grid (assets/sim/maps/<id>.js, tools/bake-maps.mjs), decoded: { key, H, E,
-   *  M }; null when it can't be had (no file, no DecompressionStream: the grid is then worked
-   *  out, the same numbers, slower). */
   /** Loads an optional script of the sim (loader.js: its failing to load is no fatal error),
    *  stamped with the page's version (?v=) so a cached old one isn't used. [file]: a downloaded
    *  one instead ({ url, integrity }: the app's copy, or the site's, its hash checked). */
@@ -202,11 +296,16 @@
         if (file.integrity) { el.integrity = file.integrity; el.crossOrigin = 'anonymous'; }
       } else el.src = src + (v ? '?v=' + encodeURIComponent(v) : '');
       el.dataset.optional = '1';
-      el.onload = res; el.onerror = () => rej(new Error(src + ' did not load'));
+      // (a downloaded one by its address; an integrity mismatch fails the same way, the browser
+      // says which in the console)
+      el.onload = res; el.onerror = () => rej(new Error((file && file.url ? file.url : src) + ' did not load'));
       document.head.appendChild(el);
     });
   }
 
+  /** The map's saved grid (assets/sim/maps/<id>.js, tools/bake-maps.mjs; a real map's from
+   *  [file], downloaded), decoded: { key, H, E, M }; null when it can't be had (no file, no
+   *  DecompressionStream: the grid is then worked out, the same numbers, slower). */
   async function bakedMap(id, file) {
     window.QBakedMaps = window.QBakedMaps || {};
     if (!window.QBakedMaps[id]) await loadScript('maps/' + id + '.js', file);
@@ -580,11 +679,12 @@
       return (this._mesh = m);
     }
 
-    follow(p, time, wind) {
+    /** [blow]: how hard the props blow (World.update): the grass under a parked drone stands. */
+    follow(p, time, wind, blow = 0) {
       const u = this.uniforms, T = this.T, c = this.cell;
       u.qGC.value.x = Math.round(p.x / c) * c; u.qGC.value.y = Math.round(p.z / c) * c;
       const above = p.y - T.heightAt(p.x, p.z);
-      u.qWash.value.set(p.x, p.y, p.z, 1 - Math.min(1, Math.max(0, (above - 0.4) / 3)));
+      u.qWash.value.set(p.x, p.y, p.z, Math.min(1, blow) * (1 - Math.min(1, Math.max(0, (above - 0.4) / 3))));
       u.qBreeze.value.x = wind ? wind.x : 0; u.qBreeze.value.y = wind ? wind.z : 0; u.qBreeze.value.z = time;
       // off the detailed grid (where the fine ground is gone too): none
       if (this._mesh) this._mesh.visible = !!this.fine._mesh && this.fine._mesh.visible;
@@ -659,6 +759,19 @@
    *  by the sun when looking towards it, as the sky's own glow there (so the far hills fade
    *  into it). The values: shared objects (UniformsUtils.clone keeps a plain object's
    *  reference), set per map by World._setupAtmosphere. */
+  /** Far shadows (#420): the land's own shadows (a peak's over a valley), baked once a flight
+   *  for the sun of the flight (World._sunShadowSteps) as a mask over the map, which three.js's
+   *  shadow code takes with the shadow map's (the darker: patchShadowEdge). The shadow map covers
+   *  only 70-250 m round the drone and its depth range: the mountains a kilometre off cast nothing
+   *  without this. qSunGrid: the mask's corner (x, z), 1 / its side (m), and w = 1 once baked.
+   *  (The texture: set before any material's program is built, as UniformsUtils.clone copies it.) */
+  const SUN_MASK = {
+    qSunMask: { value: null },
+    qSunGrid: { value: { x: 0, y: 0, z: 0, w: 0 } },
+    // the clouds' shadows (#426): their drift (x, z: m), the sky's cover, how dark (0: none)
+    tCloud: { value: null },
+    qCloud: { value: { x: 0, y: 0, z: 0, w: 0 } },
+  };
   const AIR = {
     qAirSun: { value: { x: 0, y: 1, z: 0, w: 0 } },   // towards the sun; w: the height where the haze is as set (m)
     qAirGlow: { value: { x: 0, y: 0, z: 0, w: 0.004 } }, // the sun's glow in it (as the sky's); w: its fall with height (1/m)
@@ -672,7 +785,11 @@
     let done = 0;
     for (let i = 1; i < parts.length; i++) {
       if (!parts[i].includes(ret)) continue;
-      parts[i] = parts[i].replace(ret, 'vec2 qEdge = abs(shadowCoord.xy * 2.0 - 1.0);\nshadow = mix(shadow, 1.0, smoothstep(0.8, 1.0, max(qEdge.x, qEdge.y)));\n' + ret);
+      parts[i] = parts[i].replace(ret, 'vec2 qEdge = abs(shadowCoord.xy * 2.0 - 1.0);\nshadow = mix(shadow, 1.0, smoothstep(0.8, 1.0, max(qEdge.x, qEdge.y)));\n' +
+        // the land's own shadows, baked (SUN_MASK; vFogWorld: the fog code's world position)
+        '#ifdef USE_FOG\nif (qSunGrid.w > 0.5) { vec2 qSU = (vFogWorld.xz - qSunGrid.xy) * qSunGrid.z;\n' +
+        'if (qSU.x > 0.0 && qSU.x < 1.0 && qSU.y > 0.0 && qSU.y < 1.0) shadow = min(shadow, texture2D(qSunMask, qSU).r); }\n' +
+        'shadow *= qCloudShade(vFogWorld);\n#endif\n' + ret);
       done++;
     }
     if (done) C.shadowmap_pars_fragment = parts.join('float getShadow(');
@@ -689,6 +806,17 @@
       varying float vFogDepth;
       varying vec3 vFogWorld;
       uniform vec4 qAirSun, qAirGlow, qAirSky;
+      uniform sampler2D qSunMask; uniform vec4 qSunGrid;
+      uniform sampler2D tCloud; uniform vec4 qCloud;
+      // the clouds' shadow over a point: the sky's cover over a drifting noise of ~300 m cells
+      // (the noise texture: 128 lattice cells a repeat), the sun through them as dimmed as qCloud.w
+      float qCloudShade(vec3 w) {
+        if (qCloud.w <= 0.0) return 1.0;
+        vec2 p = (w.xz + qCloud.xy) * (1.0 / 38400.0);
+        float n = 0.55 * texture2D(tCloud, p).r + 0.3 * texture2D(tCloud, p * 2.03 + 0.37).g + 0.15 * texture2D(tCloud, p * 4.11 + 0.71).b;
+        n = clamp((n - 0.5) * 2.6 + 0.5, 0.0, 1.0); // (three octaves averaged sit near the middle: spread back out)
+        return 1.0 - qCloud.w * smoothstep(1.0 - qCloud.z - 0.05, 1.0 - qCloud.z + 0.3, n);
+      }
       #ifdef FOG_EXP2
         uniform float fogDensity;
       #else
@@ -718,8 +846,12 @@
     #endif
     `;
     // every material three.js fogs gets the two (the built-in ones and ShaderMaterials merging UniformsLib.fog)
-    Object.assign(THREE.UniformsLib.fog, AIR);
-    for (const k in THREE.ShaderLib) { const u = THREE.ShaderLib[k].uniforms; if (u && u.fogColor) Object.assign(u, AIR); }
+    // (a white texel until a map's mask is baked)
+    SUN_MASK.qSunMask.value = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    SUN_MASK.qSunMask.value.needsUpdate = true;
+    SUN_MASK.tCloud.value = noiseTexture();
+    Object.assign(THREE.UniformsLib.fog, AIR, SUN_MASK);
+    for (const k in THREE.ShaderLib) { const u = THREE.ShaderLib[k].uniforms; if (u && u.fogColor) Object.assign(u, AIR, SUN_MASK); }
   })();
 
   // ---------------------------------------------------------------- geometry helpers
@@ -924,6 +1056,82 @@
     broad: () => merge([soft(part(new THREE.OctahedronGeometry(2.9, 0), 0x527f32, M(0.35, 5.0, 0.2, 1.05, 0.85, 1)), [0.35, 4.6, 0.2])]),
   };
 
+  // the trees past the map's edge (#429): how far past it (m), drawn as trees within OUTER_NEAR of
+  // the camera (cards past it), grid cells (m)
+  const OUTER_REACH = 3000, OUTER_NEAR = 500, OUTER_CELL = 250;
+  /** The outer trees' own material near the camera: the trees' (lit as they are), each tree gone
+   *  past OUTER_NEAR (the cards take it from there, cut at the same distance: no seam). */
+  function outerNearMaterial() {
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
+    mat.customProgramCacheKey = () => 'trees-outer';
+    mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        { vec3 qOC = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+          if (distance(qOC.xz, cameraPosition.xz) > ${OUTER_NEAR.toFixed(1)}) transformed = vec3(0.0); }`);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        #if defined( USE_FOG ) && defined( USE_SHADOWMAP )
+        { float qOS = qCloudShade(vFogWorld); reflectedLight.directDiffuse *= qOS; reflectedLight.directSpecular *= qOS; }
+        #endif`);
+    };
+    return mat;
+  }
+
+  // the impostors' atlas (#422): bearings round the tree, the heights it is seen from (deg), a cell (px)
+  const IMP_AZ = 8, IMP_EL = [0, 25, 50, 80], IMP_CELL = 64;
+  /** The impostor cards' material: three.js's standard one (as the trees'), its card turned to the
+   *  camera in the vertex shader and the atlas cell for the view picked there; the colour and the
+   *  normal from the atlas. */
+  function impostorMaterial(a, near = 0) {
+    const mat = new THREE.MeshStandardMaterial({ roughness: 0.92 });
+    const u = {
+      qAlb: { value: a.color }, qNrm: { value: a.normal }, qNearCut: { value: near }, // (cards nearer than this: none)
+      qImp: { value: new THREE.Vector4(a.sphere.center.x, a.sphere.center.y, a.sphere.center.z, a.sphere.radius) },
+    };
+    mat.customProgramCacheKey = () => 'tree-impostor';
+    mat.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, u);
+      const EL = IMP_EL.map((e) => (e * Math.PI / 180).toFixed(4));
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform vec4 qImp;\nuniform float qNearCut;\nvarying vec2 qUv;\nvarying vec2 qCS;')
+        .replace('#include <project_vertex>', `
+          // the card: at the tree's middle, square to the camera, as big as the tree's bounds
+          float qSx = length(instanceMatrix[0].xyz), qSy = length(instanceMatrix[1].xyz);
+          vec3 qCw = (modelMatrix * instanceMatrix * vec4(qImp.xyz, 1.0)).xyz;
+          vec3 qIV = normalize(cameraPosition - qCw);
+          vec3 qR = cross(vec3(0.0, 1.0, 0.0), qIV);
+          qR = dot(qR, qR) < 1e-6 ? vec3(1.0, 0.0, 0.0) : normalize(qR);
+          vec3 qU = cross(qIV, qR);
+          float qS = qSx > 0.0 ? mix(qSx, qSy, abs(qU.y)) : 0.0; // (a hidden tree: zero)
+          if (distance(qCw.xz, cameraPosition.xz) < qNearCut) qS = 0.0; // (drawn as trees there)
+          vec4 mvPosition = viewMatrix * vec4(qCw + (qR * position.x + qU * position.y) * qImp.w * qS, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          // the view in the tree's own frame (its matrix: a turn about y, then a scale)
+          qCS = qSx > 0.0 ? vec2(instanceMatrix[0].x, -instanceMatrix[0].z) / qSx : vec2(1.0, 0.0);
+          vec3 qL = vec3(qCS.x * qIV.x - qCS.y * qIV.z, qIV.y, qCS.y * qIV.x + qCS.x * qIV.z);
+          float qAz = atan(qL.z, qL.x), qEl = asin(clamp(qL.y, -1.0, 1.0));
+          float qI = mod(floor(qAz / 6.2831853 * ${IMP_AZ}.0 + 0.5) + ${IMP_AZ}.0, ${IMP_AZ}.0);
+          float qJ = qEl < ${((+EL[0] + +EL[1]) / 2).toFixed(4)} ? 0.0 : qEl < ${((+EL[1] + +EL[2]) / 2).toFixed(4)} ? 1.0 : qEl < ${((+EL[2] + +EL[3]) / 2).toFixed(4)} ? 2.0 : 3.0;
+          qUv = (vec2(qI, qJ) + position.xy * 0.5 + 0.5) / vec2(${IMP_AZ}.0, ${IMP_EL.length}.0);`);
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform sampler2D qAlb, qNrm;\nvarying vec2 qUv;\nvarying vec2 qCS;')
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          vec4 qA = texture2D(qAlb, qUv);
+          if (qA.a < 0.4) discard;
+          diffuseColor.rgb *= qA.rgb / qA.a;`)
+        .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+          { vec4 qNa = texture2D(qNrm, qUv); vec3 qN = qNa.xyz / max(qNa.a, 1e-3) * 2.0 - 1.0;
+            qN = vec3(qCS.x * qN.x + qCS.y * qN.z, qN.y, -qCS.y * qN.x + qCS.x * qN.z);
+            normal = normalize((viewMatrix * vec4(qN, 0.0)).xyz); nonPerturbedNormal = normal; }`)
+        // the clouds' shadows, as on the trees
+        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+          #if defined( USE_FOG ) && defined( USE_SHADOWMAP )
+          { float qCS2 = qCloudShade(vFogWorld); reflectedLight.directDiffuse *= qCS2; reflectedLight.directSpecular *= qCS2; }
+          #endif`);
+    };
+    mat.userData.impostor = u;
+    return mat;
+  }
+
   // the shadow square (half its side, m) by the height flown over the ground (m): World._shadowReach
   const SHADOW_REACH = [{ alt: -1e9, half: 70 }, { alt: 30, half: 110 }, { alt: 70, half: 170 }, { alt: 130, half: 250 }];
   const NEAR_TREES = 260; // m from a chunk's centre (chunks are 120 m) to switch to the detailed trees
@@ -993,10 +1201,10 @@
   // Time of day: sun elevation (deg), azimuth turn from the map's noon sun, colours, light levels.
   // (dusk: the sun just below the horizon; the light comes from a little above it, dimly)
   const TIMES = {
-    morning: { elev: 14, az: -70, sun: 0xffd8a8, top: 0x4a7cc6, horizon: 0xe4d6cc, fog: 0xd6d4d2, sunI: 0.8, hemiI: 0.85, cloudLight: 0.95 },
+    morning: { elev: 14, az: 70, bearing: 75, sun: 0xffd8a8, top: 0x4a7cc6, horizon: 0xe4d6cc, fog: 0xd6d4d2, sunI: 0.8, hemiI: 0.85, cloudLight: 0.95 },
     noon: null,
-    sunset: { elev: 4, az: 75, sun: 0xff8a40, top: 0x33508e, horizon: 0xf0a070, fog: 0xd4a088, sunI: 0.62, hemiI: 0.62, cloudLight: 0.85 },
-    dusk: { elev: -4, lightElev: 10, az: 85, sun: 0x8090c8, top: 0x0e1834, horizon: 0x5a4c6c, fog: 0x3c3c54, sunI: 0.16, hemiI: 0.5, cloudLight: 0.35 },
+    sunset: { elev: 4, az: -75, bearing: 290, sun: 0xff8a40, top: 0x33508e, horizon: 0xf0a070, fog: 0xd4a088, sunI: 0.62, hemiI: 0.62, cloudLight: 0.85 },
+    dusk: { elev: -4, lightElev: 10, az: -85, bearing: 300, sun: 0x8090c8, top: 0x0e1834, horizon: 0x5a4c6c, fog: 0x3c3c54, sunI: 0.16, hemiI: 0.5, cloudLight: 0.35 },
   };
   // Weather: cloud cover, how grey and dark the colours get, sun and sky light, fog, rain.
   const WEATHERS = {
@@ -1039,6 +1247,11 @@
         const p = bakedMap(this.terrain.id, F.map).then((v) => { got = { v }; }, (e) => { console.warn('saved map:', e && e.message); got = { v: null }; });
         while (!got) yield p;
         baked = got.v;
+        // a real map without its grid can't be flown: said now, not after its photos (MBs) arrive
+        if (!baked && this.terrain.def.real) {
+          if (pp) pp.catch(() => {});
+          throw new Error(window.QI18n.t('mapMissing'));
+        }
         // a real map: its far ground and forest came with the grid; its photos now
         if (baked && (baked.far || baked.trees)) this.terrain.setReal(baked);
         if (pp) while (!ph) yield pp;
@@ -1085,15 +1298,221 @@
           if (lesson && lesson.prepare) lesson.prepare(this);
         }),
         step('heights', tr('loadTerrain'), 25, () => this._heightsSteps()),
-        step('terrain', tr('loadLandscape'), 20, () => { this._setupAtmosphere(); return this._setupTerrain(); }),
+        step('terrain', tr('loadLandscape'), 20, () => this._landSteps()),
         step('objects', tr('loadObjects'), 3, () => {
           this._setupWater(); this._setupBuildings();
           if (this.def.structures) window.QStructures.build(this, this.def.structures);
           if (this.realObjects) window.QStructures.real(this, this.realObjects);
           this._setupPad(0, 0, '#ffb020'); this._setupCones();
         }),
-        step('trees', tr('loadTrees'), 12, () => this._setupVegetation()),
+        step('trees', tr('loadTrees'), 12, () => this._setupVegetation()), // (a generator: in slices)
+        step('shade', tr('loadTrees'), 2, () => this._contactSteps()),
+        step('outer', tr('loadTrees'), 3, () => this._outerTreesSteps()),
       ];
+    }
+
+    /** Trees past the map's edge (#429): a third of the map's density (every third spot each way:
+     *  a ninth of the candidates), as the map's own rules choose them, out to OUTER_REACH past its
+     *  edge; pines and broadleaves only. Over bare land the same speed looked far slower, with
+     *  nothing passing near the drone. Not on low (no far trees there), nor on a real map (its outer
+     *  ground has its own photo). Drawn as two meshes a type, refilled as the camera moves
+     *  (_outerFollow): within OUTER_NEAR the map's own tree model, past it the edge's cards. */
+    *_outerTreesSteps() {
+      const Q = qualityOf(this.quality), T = this.terrain, def = this.def;
+      if (!(Q.treeEdge > Q.treeDist) || def.real || !def.vegetation) return;
+      const rnd = mulberry32(def.seed * 13 + 5), sp = Q.treeSpacing * 3, h0 = T.half;
+      const R = Math.min(T.extent - 200, h0 + OUTER_REACH), e = 4;
+      const trees = [];
+      for (let z = -R; z < R; z += sp) {
+        for (let x = -R; x < R; x += sp) {
+          const px = x + (rnd() - 0.5) * sp * 0.9, pz = z + (rnd() - 0.5) * sp * 0.9, r1 = rnd(), r2 = rnd(), r3 = rnd(), r4 = rnd();
+          if (Math.abs(px) < h0 + 5 && Math.abs(pz) < h0 + 5) continue; // (the map's own trees)
+          const h = T.heightAt(px, pz);
+          if (T.waterAt && h < T.waterAt(px, pz) + 0.5) continue;
+          if (T.rivers && T.rivers.length && T.riverDist(px, pz) < T.rivers[0].bank + 2) continue;
+          const sx = (T.heightAt(px + e, pz) - h) / e, sz = (T.heightAt(px, pz + e) - h) / e;
+          const slope = 1 - 1 / Math.sqrt(1 + sx * sx + sz * sz);
+          let type = null;
+          try { type = def.vegetation(T.N, px, pz, h, slope, r1, T); } catch (err) { type = null; }
+          if (type !== 'pine' && type !== 'broad') continue;
+          trees.push({ type, x: px, y: h - 0.2, z: pz, s: 0.65 + r2 * 0.75, rot: r3 * Math.PI * 2, c: r4 });
+        }
+        yield;
+      }
+      if (!trees.length) return;
+      // per type: the matrices and colours, and a grid of cells holding their indices
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), col = new THREE.Color();
+      const nearMat = outerNearMaterial(), edgeR = Q.treeEdge;
+      this.outer = { types: [], last: null, edgeR };
+      this.edgeTrees = this.edgeTrees || [];
+      for (const type of ['pine', 'broad']) {
+        const list = trees.filter((t) => t.type === type);
+        if (!list.length) continue;
+        const M = new Float32Array(list.length * 16), C = new Float32Array(list.length * 3), cells = new Map();
+        list.forEach((t, i) => {
+          q.setFromAxisAngle(up, t.rot); s.set(t.s, t.s * (0.85 + t.c * 0.3), t.s); p.set(t.x, t.y, t.z);
+          m.compose(p, q, s).toArray(M, i * 16);
+          col.setRGB(0.8 + t.c * 0.35, 0.85 + ((t.c * 7.3) % 1) * 0.3, 0.8 + ((t.c * 3.1) % 1) * 0.2).toArray(C, i * 3);
+          const k = Math.floor(t.x / OUTER_CELL) + ',' + Math.floor(t.z / OUTER_CELL);
+          if (!cells.has(k)) cells.set(k, []);
+          cells.get(k).push(i);
+        });
+        const mk = (geo, mat, cap) => {
+          const im = new THREE.InstancedMesh(geo, mat, cap);
+          im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+          im.instanceColor.setUsage(THREE.DynamicDrawUsage);
+          im.count = 0; im.frustumCulled = false; im.userData.type = type;
+          this.scene.add(im);
+          return im;
+        };
+        // (as many as the circles can hold: the density of the list, with room to spare)
+        const per = list.length / Math.max(1, (2 * R) * (2 * R) - (2 * h0) * (2 * h0));
+        const capNear = Math.min(list.length, Math.ceil(per * Math.PI * (OUTER_NEAR + 100) ** 2 * 2) + 64);
+        const capFar = Math.min(list.length, Math.ceil(per * Math.PI * (edgeR + 200) ** 2 * 1.5) + 64);
+        const near = mk(TREE_GEO[type](), nearMat, capNear); // (the map's own nearer model: a few hundred at once)
+        near.castShadow = true;
+        const far = mk(TREE_EDGE_GEO[type](), this._treeMat || near.material, capFar);
+        far.userData.nearCut = OUTER_NEAR;
+        this.edgeTrees.push(far); // (bakeImpostors turns them into cards, as the map's own)
+        this.outer.types.push({ type, M, C, cells, n: list.length, near, far });
+      }
+      this.outerCount = trees.length; // (for the tests and a look)
+    }
+
+    /** Refills the outer trees' meshes round [cam] (when it has moved 40 m): the nearest within
+     *  OUTER_NEAR (and a margin: the shader cuts at it), the cards to the far trees' distance. */
+    _outerFollow(cam) {
+      const o = this.outer;
+      if (o.last && Math.hypot(cam.x - o.last.x, cam.z - o.last.z) < 40) return;
+      o.last = { x: cam.x, z: cam.z };
+      const rN = OUTER_NEAR + 60, rF = o.edgeR + 100;
+      const c0x = Math.floor((cam.x - rF) / OUTER_CELL), c1x = Math.floor((cam.x + rF) / OUTER_CELL);
+      const c0z = Math.floor((cam.z - rF) / OUTER_CELL), c1z = Math.floor((cam.z + rF) / OUTER_CELL);
+      for (const t of o.types) {
+        const nm = t.near.instanceMatrix.array, nc = t.near.instanceColor.array, fm = t.far.instanceMatrix.array, fc = t.far.instanceColor.array;
+        const capN = t.near.instanceMatrix.count, capF = t.far.instanceMatrix.count;
+        let nn = 0, nf = 0;
+        for (let cz = c0z; cz <= c1z; cz++) for (let cx = c0x; cx <= c1x; cx++) {
+          const ids = t.cells.get(cx + ',' + cz);
+          if (!ids) continue;
+          for (const i of ids) {
+            const d = Math.hypot(t.M[i * 16 + 12] - cam.x, t.M[i * 16 + 14] - cam.z);
+            if (d < rN && nn < capN) { nm.set(t.M.subarray(i * 16, i * 16 + 16), nn * 16); nc.set(t.C.subarray(i * 3, i * 3 + 3), nn * 3); nn++; }
+            if (d > OUTER_NEAR - 60 && d < rF && nf < capF) { fm.set(t.M.subarray(i * 16, i * 16 + 16), nf * 16); fc.set(t.C.subarray(i * 3, i * 3 + 3), nf * 3); nf++; }
+          }
+        }
+        t.near.count = nn; t.far.count = nf;
+        t.near.instanceMatrix.needsUpdate = t.near.instanceColor.needsUpdate = true;
+        t.far.instanceMatrix.needsUpdate = t.far.instanceColor.needsUpdate = true;
+      }
+    }
+
+    /** The ground's contact shade (#421), the uniforms the terrain's shader reads: a white texel
+     *  and off until _contactSteps has baked it. */
+    _contact() {
+      if (!this._contactU) {
+        const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); t.needsUpdate = true;
+        this._contactU = { tContact: { value: t }, qContactGrid: { value: new THREE.Vector4(0, 0, 0, 0) } };
+      }
+      return this._contactU;
+    }
+
+    /** Bakes the contact shade over the map (#421): a soft dark disc under each tree, a band along
+     *  each building's walls (boxes standing on the ground), on a grid of 2 m (4 m on the larger
+     *  maps), in slices. Light where nothing stands; multiplied where they crowd (a forest floor),
+     *  down to 0.35. */
+    *_contactSteps() {
+      const T = this.terrain, half = T.half, M = Math.max(4, Math.min(2048, Math.ceil(half)) & ~3), cell = 2 * half / M;
+      const shade = new Float32Array(M * M).fill(1);
+      // darken round the rectangle (x0, z0)-(x1, z1) out to r metres, by f(distance / r)
+      const splat = (x0, z0, x1, z1, r, f) => {
+        const i0 = Math.max(0, Math.floor((x0 - r + half) / cell)), i1 = Math.min(M - 1, Math.floor((x1 + r + half) / cell));
+        const j0 = Math.max(0, Math.floor((z0 - r + half) / cell)), j1 = Math.min(M - 1, Math.floor((z1 + r + half) / cell));
+        for (let j = j0; j <= j1; j++) {
+          const z = -half + (j + 0.5) * cell, dz = Math.max(z0 - z, 0, z - z1);
+          for (let i = i0; i <= i1; i++) {
+            const x = -half + (i + 0.5) * cell, dx = Math.max(x0 - x, 0, x - x1), d = Math.hypot(dx, dz);
+            if (d < r) shade[j * M + i] *= 1 - f(d / r);
+          }
+        }
+      };
+      let n = 0;
+      for (const arr of this.treeGrid.values()) {
+        for (const t of arr) {
+          const sh = TREE_SHAPE[t.type];
+          if (!sh) continue;
+          const R = Math.max(1, (sh.cr || 0.9) * t.s) * 1.3, k = t.type === 'shrub' ? 0.3 : 0.5;
+          splat(t.x, t.z, t.x, t.z, R, (u) => k * (1 - u * u) * (1 - u * u));
+        }
+        if (++n % 200 === 0) yield;
+      }
+      const walls = (list) => {
+        for (const b of list) {
+          if (b.max.y - b.min.y < 1.5 || b.max.x - b.min.x < 0.8 || b.max.z - b.min.z < 0.8) continue; // (posts, rails)
+          const g = T.heightAt((b.min.x + b.max.x) / 2, (b.min.z + b.max.z) / 2);
+          if (b.min.y > g + 1) continue; // (not on the ground: a shelf, a bridge)
+          splat(b.min.x, b.min.z, b.max.x, b.max.z, 3, (u) => 0.5 * Math.pow(1 - u, 1.5));
+        }
+      };
+      walls(this.colliders);
+      for (const gr of this.colliderGroups) { walls(gr.list); yield; }
+      const data = new Uint8Array(M * M);
+      for (let k = 0; k < M * M; k++) data[k] = Math.round(255 * Math.max(0.35, shade[k]));
+      const tex = new THREE.DataTexture(data, M, M, THREE.RedFormat, THREE.UnsignedByteType);
+      tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.generateMipmaps = true;
+      tex.unpackAlignment = 1; tex.needsUpdate = true;
+      const u = this._contact();
+      u.tContact.value = tex; u.qContactGrid.value.set(-half, -half, 1 / (2 * half), 1);
+      this.contactShade = { data, M, half }; // (for the tests and a look)
+    }
+
+    /** The clouds drift with the wind aloft (here: the wind at the drone, eased over ~10 s, 2.5
+     *  times as strong, 3 m/s at least): their shadows run over the land. */
+    _driftClouds(dt, wind) {
+      if (!this._cloudWind || !(dt > 0)) return;
+      const cw = this._cloudWind, k = Math.min(1, dt / 10);
+      if (wind) cw.set(cw.x + (wind.x * 2.5 - cw.x) * k, cw.y + (wind.z * 2.5 - cw.y) * k);
+      const sp = Math.hypot(cw.x, cw.y), m = sp < 3 ? 3 / Math.max(sp, 1e-3) : 1;
+      const cl = SUN_MASK.qCloud.value; // (the noise moves the other way: the pattern goes with the wind)
+      cl.x = (cl.x - (sp < 1e-3 ? 3 : cw.x * m) * dt) % 38400; cl.y = (cl.y - (sp < 1e-3 ? 0 : cw.y * m) * dt) % 38400;
+    }
+
+    *_landSteps() {
+      this._setupAtmosphere();
+      yield* this._sunShadowSteps();
+      yield* this._setupTerrain();
+    }
+
+    /** The land's own shadows for this flight's sun (#420: SUN_MASK), with the shadow map (not on
+     *  low quality: no shadows there). */
+    *_sunShadowSteps() {
+      if (!qualityOf(this.quality).shadows) return;
+      // a real place under its photos' own sun (_atmosphere: no compass bearing for this time):
+      // its land's shadows are in the photos already (darkened twice, a valley wall went black)
+      const t = TIMES[this.opts.time];
+      if (this.def.real && !(t && t.bearing != null)) return;
+      // (texels of 8 m at least: the bake's cost goes with their number; the shade of a slope or
+      // a peak is no sharper than that)
+      const T = this.terrain, M = Math.max(4, Math.min(512, Math.floor(2 * T.half / 8), T.n - 1) & ~3);
+      let maxH = -Infinity;
+      for (let k = 0; k < T.H.length; k++) if (T.H[k] > maxH) maxH = T.H[k];
+      const data = new Uint8Array(M * M);
+      // (bilinear on the grid inside the map: the shade needs no more, and heightAt's smooth
+      // 16-point surface cost the bake most of its time; past the grid, the far ground)
+      const H = T.H, n = T.n, segs = T.segs, inv = 1 / T.step, half = T.half;
+      const ground = (x, z) => {
+        const fx = (x + half) * inv, fz = (z + half) * inv, i = Math.floor(fx), j = Math.floor(fz);
+        if (i < 0 || j < 0 || i >= segs || j >= segs) return T.heightAt(x, z);
+        const u = fx - i, v = fz - j, k = j * n + i;
+        return (H[k] * (1 - u) + H[k + 1] * u) * (1 - v) + (H[k + n] * (1 - u) + H[k + n + 1] * u) * v;
+      };
+      yield* sunMaskSteps(ground, T.half, M, this.lightDir, maxH + 1, data);
+      const tex = new THREE.DataTexture(data, M, M, THREE.RedFormat, THREE.UnsignedByteType);
+      tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false; tex.unpackAlignment = 1; tex.needsUpdate = true;
+      SUN_MASK.qSunMask.value = tex;
+      Object.assign(SUN_MASK.qSunGrid.value, { x: -T.half, y: -T.half, z: 1 / (2 * T.half), w: 1 });
+      this.sunMask = { data, M, half: T.half }; // (for the tests and a look)
     }
 
     // --------------------------------------------------------------- atmosphere
@@ -1106,9 +1525,14 @@
         sunColor: C(t ? t.sun : def.sunColor), sunI: 3.2 * (t ? t.sunI : 1), hemiI: 1.15 * (t ? t.hemiI : 1),
         density: def.fogDensity, cover: def.cloudCover, haze: 0, cloudLight: t ? t.cloudLight : 1, rain: w.rain || 0,
       };
-      // the sun: the map's direction at noon; lower and turned east (morning) or west (evening)
+      // the sun: the map's direction at noon; lower and turned east (morning) or west (evening).
+      // (az: atan2(x east, z south), from the south toward the east: + is east.) A real place's
+      // "noon" is its photos' sun (their shadows: mid-morning, ESE), so its morning and evening
+      // suns are compass bearings (from the north, clockwise: summer, ENE and WNW) instead.
       const s0 = new THREE.Vector3(...def.sun).normalize();
-      const az = Math.atan2(s0.x, s0.z) + (t ? t.az * DEG : 0);
+      const az = t && def.real && t.bearing != null
+        ? Math.atan2(Math.sin(t.bearing * DEG), -Math.cos(t.bearing * DEG))
+        : Math.atan2(s0.x, s0.z) + (t ? t.az * DEG : 0);
       const el = t ? t.elev * DEG : Math.asin(s0.y), lel = t && t.lightElev != null ? t.lightElev * DEG : el;
       const dir = (e) => new THREE.Vector3(Math.cos(e) * Math.sin(az), Math.sin(e), Math.cos(e) * Math.cos(az));
       a.sunDir = dir(el); a.lightDir = dir(Math.max(lel, 4 * DEG));
@@ -1154,6 +1578,12 @@
       const up = Math.min(1, Math.max(0, (sd.y + 0.04 + 0.05) / 0.07));
       glow.x = a.sunColor.r * up; glow.y = a.sunColor.g * up; glow.z = a.sunColor.b * up;
       glow.w = def.airFall ?? 1 / 260;
+      // the clouds' shadows: as the sky's cover; none when it is all cloud (the weather has
+      // dimmed the sun already) or the sun is down
+      const cl = SUN_MASK.qCloud.value;
+      cl.x = 0; cl.y = 0; cl.z = a.cover;
+      cl.w = 0.8 * (1 - Math.min(1, Math.max(0, (a.cover - 0.85) / 0.12))) * Math.min(1, Math.max(0, sd.y / 0.05));
+      this._cloudWind = new THREE.Vector2(3, 1.2); // (m/s, eased toward the wind aloft)
       const sky = AIR.qAirSky.value;
       sky.x = a.horizon.r; sky.y = a.horizon.g; sky.z = a.horizon.b; sky.w = def.clearAir ?? 1 / 4500;
 
@@ -1200,8 +1630,12 @@
       this.sky.renderOrder = 1e9; this.sky.frustumCulled = false;
       scene.add(this.sky);
 
-      const hemi = new THREE.HemisphereLight(a.horizon, this._groundBounce().multiplyScalar(Math.min(1, a.hemiI / 1.15)), a.hemiI);
+      const bounce = this._groundBounce();
+      const hemi = this.hemi = new THREE.HemisphereLight(a.horizon, bounce.clone().multiplyScalar(Math.min(1, a.hemiI / 1.15)), a.hemiI);
       scene.add(hemi);
+      // the sky as light (main.js useSkyLight makes the environment map of it and turns the hemisphere
+      // light off); not on low quality (its shaders: the weakest GPUs)
+      this.skyLight = qualityOf(this.quality).lowShader ? null : skyLight(a, bounce);
       const sun = this.sun = new THREE.DirectionalLight(a.sunColor, a.sunI);
       sun.position.copy(this.lightDir).multiplyScalar(400);
       if (qualityOf(this.quality).shadows) {
@@ -1344,6 +1778,7 @@
         if (P) Object.assign(sh.uniforms, { tPhotoN: { value: P.near }, tPhotoF: { value: P.far }, qPhotoN: { value: P.nearRect }, qPhotoF: { value: P.farRect } });
         sh.uniforms.tDetail = { value: tex };
         sh.uniforms.tNoise = { value: noiseTexture() };
+        Object.assign(sh.uniforms, this._contact()); // (filled once the trees and buildings stand)
         sh.uniforms.qAmt = { value: amt };
         sh.uniforms.qRockAmt = { value: rockAmt };
         // (no fine mesh: a hole of no size)
@@ -1361,7 +1796,18 @@
         sh.vertexShader = vs
           .replace(start, start + (fine ? '' : '\nqMorphTo(transformed);') + '\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);' + (G ? '\nqGroundWeights(vColor.rgb);' : ''));
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\nuniform vec4 qFine;\n' + (P ? 'uniform sampler2D tPhotoN, tPhotoF;\nuniform vec3 qPhotoN, qPhotoF;\n' : '') + NOISE_TEX_GLSL + TERRAIN_DETAIL_GLSL + (G ? GROUND_TEX_FRAG_GLSL : ''))
+          .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+            {
+              // contact shade (#421): darker under the trees and along the walls (the light from
+              // the sky most; the sun's a little: under a canopy it mostly doesn't reach either)
+              vec2 qCU = (vWPos.xz - qContactGrid.xy) * qContactGrid.z;
+              if (qContactGrid.w > 0.5 && qCU.x > 0.0 && qCU.x < 1.0 && qCU.y > 0.0 && qCU.y < 1.0) {
+                float qC = texture2D(tContact, qCU).r;
+                reflectedLight.indirectDiffuse *= qC; reflectedLight.indirectSpecular *= qC;
+                reflectedLight.directDiffuse *= mix(1.0, qC, 0.5);
+              }
+            }`)
+          .replace('#include <common>', '#include <common>\nuniform sampler2D tContact;\nuniform vec4 qContactGrid;\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\nuniform vec4 qFine;\n' + (P ? 'uniform sampler2D tPhotoN, tPhotoF;\nuniform vec3 qPhotoN, qPhotoF;\n' : '') + NOISE_TEX_GLSL + TERRAIN_DETAIL_GLSL + (G ? GROUND_TEX_FRAG_GLSL : ''))
           .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
             #ifndef QFINE
               // (the fine mesh is drawn here)
@@ -1425,14 +1871,18 @@
     _setupWater() {
       const t = this.terrain, rivers = (t.rivers || []).filter((r) => !r.flat);
       if (t.water < -500 && !rivers.length) return;
-      const def = this.def;
+      const def = this.def, a = this.atmos, fancy = !qualityOf(this.quality).lowShader;
+      const ext = fancy ? this._waterExtras(t) : null;
       const mat = new THREE.ShaderMaterial({
         transparent: true, fog: true,
-        extensions: { derivatives: true }, // fwidth() on WebGL1
-        uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
-          time: { value: 0 }, tNoise: { value: noiseTexture() }, top: { value: this.atmos.top.clone() }, horizon: { value: this.atmos.horizon.clone() },
-          deep: { value: new THREE.Color(0x1f4a5a).multiplyScalar(Math.min(1, this.atmos.hemiI / 1.15)) }, sunDir: { value: this.sunDir }, sunColor: { value: this.atmos.sunColor.clone().multiplyScalar(this.atmos.sunI / 3.2) },
-        }]),
+        defines: ext ? { Q_WATER_FANCY: 1 } : {},
+        uniforms: Object.assign(THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
+          time: { value: 0 }, tNoise: { value: noiseTexture() }, top: { value: a.top.clone() }, horizon: { value: a.horizon.clone() },
+          deep: { value: new THREE.Color(0x1f4a5a).multiplyScalar(Math.min(1, a.hemiI / 1.15)) }, sunDir: { value: this.sunDir }, sunColor: { value: a.sunColor.clone().multiplyScalar(a.sunI / 3.2) },
+        }]), ext ? ext.uniforms : {}, {
+          // (shared, not cloned: the textures are the world's, the drone's wash moves)
+          qWash: (this._treeWash = this._treeWash || { value: new THREE.Vector4(0, -1e4, 0, 0) }),
+        }),
         vertexShader: `
           varying vec3 vW;
           #include <common>
@@ -1444,6 +1894,10 @@
           }`,
         fragmentShader: `
           uniform float time; uniform vec3 top, horizon, deep, sunDir, sunColor; varying vec3 vW;
+          uniform vec4 qWash;
+          #ifdef Q_WATER_FANCY
+          uniform sampler2D tSky, tHz, tGround; uniform float skyK, hzFog; uniform vec3 hillCol, foamCol; uniform vec4 gGrid;
+          #endif
           #include <fog_pars_fragment>
           #include <logdepthbuf_pars_fragment>
           ${NOISE_TEX_GLSL}
@@ -1465,28 +1919,126 @@
             float amp = 0.45 * (1.0 - smoothstep(40.0, 1200.0, dist)) + 0.06;
             float h0 = wave(vW.xz, fw), hx = wave(vW.xz + vec2(e,0.0), fw), hz = wave(vW.xz + vec2(0.0,e), fw);
             vec3 N = normalize(vec3(-(hx-h0)/e*amp, 1.0, -(hz-h0)/e*amp));
+            // the props' downwash: rings running out from under the drone, a few metres above
+            vec2 wd = vW.xz - qWash.xz; float wr = length(wd), wAbove = qWash.y - vW.y;
+            float ws = qWash.w * (1.0 - smoothstep(0.5, 5.0, wAbove)) * (1.0 - smoothstep(0.3, 2.5 + wAbove * 0.6, wr));
+            if (ws > 0.0) N = normalize(N + vec3(wr > 1e-3 ? wd / wr : vec2(0.0), 0.0).xzy * cos(wr * 9.0 - time * 14.0) * 0.4 * min(ws, 1.0));
             vec3 V = normalize(cameraPosition - vW);
             float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
             vec3 R = reflect(-V, N);
+            #ifdef Q_WATER_FANCY
+            // the sky as the light's own map has it (its clouds, the glow round the sun)...
+            vec3 Rs = normalize(vec3(R.x, max(R.y, 0.002), R.z));
+            vec3 refl = texture2D(tSky, vec2(atan(Rs.z, Rs.x) * 0.15915494 + 0.5, asin(Rs.y) * 0.31830989 + 0.5)).rgb * skyK;
+            // ...and the hills round the water (their height on the skyline, as seen from the
+            // middle of the map), hazed as far as they are
+            vec2 sk = texture2D(tHz, vec2(atan(R.z, R.x) * 0.15915494 + 0.5, 0.5)).rg;
+            float hill = smoothstep(-0.03, 0.03, sk.x * length(R.xz) - R.y);
+            refl = mix(refl, mix(hillCol, horizon, 1.0 - exp(-sk.y * 1000.0 * hzFog)), hill);
+            #else
             vec3 refl = mix(horizon, top, clamp(R.y * 1.5, 0.0, 1.0));
+            #endif
             vec3 col = mix(deep, refl, clamp(fres, 0.0, 1.0));
             // glint: widen and dim it as the pixel footprint grows (keeps the energy, avoids fireflies)
             float gl = clamp(fw * 4.0, 0.0, 1.0);
             float spec = pow(max(dot(R, sunDir), 0.0), mix(220.0, 40.0, gl));
-            col += sunColor * spec * mix(6.0, 1.2, gl);
-            gl_FragColor = vec4(col, mix(0.78, 0.97, fres));
+            float lit = 1.0;
+            #ifdef USE_FOG
+            // none in the hills' or the clouds' shadow
+            lit = qCloudShade(vW);
+            if (qSunGrid.w > 0.5) { vec2 qSU = (vW.xz - qSunGrid.xy) * qSunGrid.z;
+              if (qSU.x > 0.0 && qSU.x < 1.0 && qSU.y > 0.0 && qSU.y < 1.0) lit = min(lit, texture2D(qSunMask, qSU).r); }
+            #endif
+            col += sunColor * spec * mix(6.0, 1.2, gl) * lit;
+            float alpha = mix(0.78, 0.97, fres);
+            #ifdef Q_WATER_FANCY
+            // at the shore: shallow water shows the bed, and foam laps where it meets the land
+            float depth = vW.y - texture2D(tGround, (vW.xz - gGrid.xy) * gGrid.z).r - gGrid.w;
+            float shore = 1.0 - smoothstep(0.0, 0.3, depth);
+            float fn = qtnoise4(vW.xz * 2.2 + vec2(time * 0.15, -time * 0.1)).r;
+            float foam = smoothstep(0.62, 0.85, fn * 0.7 + shore * 0.4 + 0.1 * sin(depth * 30.0 - time * 1.8)) * shore;
+            foam = max(foam * (1.0 - smoothstep(0.5, 2.0, fw)), ws * 0.25 * smoothstep(0.5, 0.8, fn + 0.3));
+            alpha *= mix(0.55, 1.0, smoothstep(0.0, 1.5, depth));
+            col = mix(col, foamCol * mix(0.6, 1.0, lit), foam * 0.6);
+            alpha = mix(alpha, 0.9, foam * 0.6);
+            alpha *= smoothstep(-0.05, 0.2, depth); // (the very edge: into the sand, no line)
+            #endif
+            gl_FragColor = vec4(col, alpha);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
             #include <fog_fragment>
           }`,
       });
       this.waterMat = mat;
+      this.waterFancy = !!ext; // (for the tests)
       if (t.water > -500) {
         const water = new THREE.Mesh(new THREE.PlaneGeometry(16000, 16000, 1, 1), mat);
         water.rotation.x = -Math.PI / 2; water.position.y = t.water;
         this.scene.add(water);
       }
       for (const r of rivers) this.scene.add(new THREE.Mesh(riverRibbon(r, t.water), mat));
+    }
+
+    /** The water's extras (#425; not on low): the sky to reflect (the light's map), the skyline
+     *  of hills round the middle of the map, the ground under the water (its depth at the shore),
+     *  the colours of hills and foam. Null when there is no sky map. */
+    _waterExtras(t) {
+      const sl = this.skyLight, a = this.atmos;
+      if (!sl) return null;
+      const half = (arr) => { const o = new Uint16Array(arr.length); for (let i = 0; i < arr.length; i++) o[i] = THREE.DataUtils.toHalfFloat(arr[i]); return o; };
+      const tex = (data, w, h, fmt) => {
+        const x = new THREE.DataTexture(data, w, h, fmt, THREE.HalfFloatType);
+        x.magFilter = x.minFilter = THREE.LinearFilter; x.generateMipmaps = false; x.needsUpdate = true;
+        return x;
+      };
+      const sky = tex(half(sl.data), sl.w, sl.h, THREE.RGBAFormat);
+      sky.wrapS = THREE.RepeatWrapping;
+      // the ground: bilinear on the grid (as the sun's mask), past it the far ground
+      const T = t, H = T.H, n = T.n, segs = T.segs, inv = 1 / T.step, hm = T.half;
+      const ground = (x, z) => {
+        const fx = (x + hm) * inv, fz = (z + hm) * inv, i = Math.floor(fx), j = Math.floor(fz);
+        if (!H || i < 0 || j < 0 || i >= segs || j >= segs) return T.heightAt(x, z);
+        const u = fx - i, v = fz - j, k = j * n + i;
+        return (H[k] * (1 - u) + H[k + 1] * u) * (1 - v) + (H[k + n] * (1 - u) + H[k + n + 1] * u) * v;
+      };
+      const h0 = t.water > -500 ? t.water : ground(0, 0);
+      // the skyline from the middle at the water's height: per bearing its steepest rise (tan) and
+      // how far that is (km), and the land's colour there, averaged
+      const AZ = 128, hz = new Float32Array(AZ * 4), c = [0, 0, 0];
+      let cr = 0, cg = 0, cb = 0, cn = 0;
+      for (let i = 0; i < AZ; i++) {
+        const az = ((i + 0.5) / AZ - 0.5) * 2 * Math.PI, dx = Math.cos(az), dz = Math.sin(az);
+        let best = -1, bd = 0;
+        for (let d = 30; d < 7000; d += Math.max(8, d * 0.03)) {
+          const x = dx * d, z = dz * d, tn = (ground(x, z) - h0) / d;
+          if (tn > best) { best = tn; bd = d; }
+        }
+        hz[i * 4] = Math.max(0, best); hz[i * 4 + 1] = bd / 1000; hz[i * 4 + 3] = 1;
+        if (best > 0.01 && T.colorAt) {
+          const x = dx * bd, z = dz * bd;
+          T.colorAt(x, z, ground(x, z), 0, c); cr += c[0]; cg += c[1]; cb += c[2]; cn++;
+        }
+      }
+      if (!cn) { cr = 0.25; cg = 0.3; cb = 0.2; cn = 1; }
+      // (the land lit as the terrain's material is, roughly: the sun on its slopes and the sky)
+      const light = (a.sunI * 0.5 * Math.max(0.15, this.sunDir.y) + a.hemiI * 0.6) / Math.PI;
+      const hillCol = new THREE.Color(cr / cn * light, cg / cn * light, cb / cn * light);
+      const foamL = Math.min(1.1, 0.25 * a.sunI * Math.max(0.2, this.sunDir.y) + 0.45 * Math.min(1, a.hemiI / 1.15));
+      // the ground under the water: heights over the water's, on a grid of a few metres
+      const M = Math.max(64, Math.min(1024, Math.floor(2 * hm / 3))) & ~3, g = new Float32Array(M * M);
+      for (let j = 0; j < M; j++) for (let i = 0; i < M; i++) g[j * M + i] = ground(-hm + (i + 0.5) * 2 * hm / M, -hm + (j + 0.5) * 2 * hm / M) - h0;
+      const gt = tex(half(g), M, M, THREE.RedFormat);
+      gt.unpackAlignment = 2;
+      this.waterSkyline = { hz, AZ, h0 }; // (for the tests)
+      return {
+        uniforms: {
+          tSky: { value: sky }, skyK: { value: 1 / Math.max(1e-6, sl.k) },
+          tHz: { value: (() => { const x = tex(half(hz), AZ, 1, THREE.RGBAFormat); x.wrapS = THREE.RepeatWrapping; return x; })() },
+          hzFog: { value: a.density || 0.0005 }, hillCol: { value: hillCol },
+          foamCol: { value: new THREE.Color(0.86, 0.9, 0.92).multiplyScalar(foamL) },
+          tGround: { value: gt }, gGrid: { value: new THREE.Vector4(-hm, -hm, 1 / (2 * hm), h0) },
+        },
+      };
     }
 
     // --------------------------------------------------------------- buildings
@@ -1611,8 +2163,8 @@
     }
 
     // --------------------------------------------------------------- vegetation
-    _setupVegetation() {
-      const list = this.terrain.generateVegetation(this.quality);
+    *_setupVegetation() {
+      const list = yield* this.terrain.generateVegetationSteps(this.quality);
       this.treeCount = list.length;
       this.vegetation = list;
       const chunk = 120, half = this.terrain.half;
@@ -1620,11 +2172,18 @@
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
       // the crowns sway in the wind, each tree in its own time (more with height; the foot still)
       this._treeSway = { value: new THREE.Vector4(0, 0, 0, 0) }; // time, wind x, wind z (m/s)
+      this._treeWash = this._treeWash || { value: new THREE.Vector4(0, -1e4, 0, 0) }; // the drone x, y, z; how hard its props blow
       mat.customProgramCacheKey = () => 'trees';
       mat.onBeforeCompile = (sh) => {
         sh.uniforms.qSway = this._treeSway;
+        sh.uniforms.qWash = this._treeWash;
+        // the clouds' shadows on the trees too (they take no shadow map: as the ground with shadows on)
+        sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+          #if defined( USE_FOG ) && defined( USE_SHADOWMAP )
+          { float qCS = qCloudShade(vFogWorld); reflectedLight.directDiffuse *= qCS; reflectedLight.directSpecular *= qCS; }
+          #endif`);
         sh.vertexShader = sh.vertexShader
-          .replace('#include <common>', '#include <common>\nuniform vec4 qSway;')
+          .replace('#include <common>', '#include <common>\nuniform vec4 qSway, qWash;')
           .replace('#include <begin_vertex>', `#include <begin_vertex>
             #ifdef USE_INSTANCING
             {
@@ -1633,6 +2192,21 @@
               float qW = 0.06 + min(length(qSway.yz), 12.0) * 0.012;
               transformed.x += (sin(qSway.x * 1.3 + qPh) * qW + qSway.y * 0.006) * qB;
               transformed.z += (sin(qSway.x * 1.07 + qPh * 1.7) * qW + qSway.z * 0.006) * qB;
+              // the props' downwash (#423): the leaves and twigs under the drone, out to a few
+              // metres and down to ~9 m below it, flutter and lean away from it
+              if (qWash.w > 0.0) {
+                vec3 qD = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz - qWash.xyz;
+                float qH = length(qD.xz), qBelow = -qD.y;
+                float qWs = qWash.w * smoothstep(-0.5, 0.5, qBelow) * (1.0 - smoothstep(1.0, 4.0 + qBelow * 0.3, qH))
+                          * (1.0 - smoothstep(3.0, 9.0, qBelow));
+                if (qWs > 0.0) {
+                  vec2 qDir = qH > 1e-3 ? qD.xz / qH : vec2(0.0);
+                  float qFl = 0.7 + 0.3 * sin(qSway.x * 23.0 + qPh * 7.0 + position.y * 3.0);
+                  vec3 qOff = vec3(qDir.x, -0.3, qDir.y) * qWs * qFl * 0.35 * min(position.y * 0.25, 1.0);
+                  // (into the tree's own frame: its matrix is a turn and a scale)
+                  transformed += transpose(mat3(instanceMatrix)) * qOff / dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz);
+                }
+              }
             }
             #endif`);
       };
@@ -1725,9 +2299,13 @@
         const b = blocks.get(key), n = Math.ceil(c.count / 2);
         b.chunks.push({ c, start: b.n, n }); b.n += n;
       }
+      this.edgeTrees = this.edgeTrees || []; // (bakeImpostors turns them into cards)
+      this._treeMat = mat;
       for (const [far, b] of blocks) {
         if (!geos[b.type]) geos[b.type] = TREE_EDGE_GEO[b.type]();
         const lo = new THREE.InstancedMesh(geos[b.type], mat, b.n);
+        lo.userData.type = b.type;
+        this.edgeTrees.push(lo);
         lo.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         lo.userData.shown = b.n; // (all, as made: each chunk's hidden next)
         for (const { c, start, n } of b.chunks) {
@@ -1742,6 +2320,87 @@
         lo.boundingSphere = far.boundingSphere; // (the same trees' block)
         this.scene.add(lo);
       }
+    }
+
+    /** The farthest trees as impostors (#422): each type's distant tree (TREE_FAR_GEO) drawn once
+     *  into an atlas, IMP_AZ bearings round it by IMP_EL heights (its colour, and its normals for
+     *  the light), then the edge blocks drawn as cards that face the camera and show the view
+     *  nearest to it. They are lit by three.js's own material, as the trees nearer are; a 6-triangle
+     *  cone looked like one from above. [renderer]: three.js's (main.js, before the shaders
+     *  compile); without one, or if it fails, the cones stay. */
+    bakeImpostors(renderer) {
+      if (!this.edgeTrees || !this.edgeTrees.length || !renderer) return false;
+      const atlases = {};
+      const prevRT = renderer.getRenderTarget(), prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
+      try {
+        for (const lo of this.edgeTrees) {
+          const type = lo.userData.type;
+          if (!atlases[type] && TREE_FAR_GEO[type]) atlases[type] = this._bakeAtlas(renderer, TREE_FAR_GEO[type]());
+        }
+      } finally {
+        renderer.setRenderTarget(prevRT); renderer.setClearColor(prevClear, prevAlpha);
+      }
+      return this._useImpostors(atlases);
+    }
+
+    /** [geo] seen from every cell's direction (orthographic, the tree's bounding sphere filling the
+     *  cell): { color, normal, sphere }. The colour is the vertex colours (the trees' albedo); the
+     *  normals in the tree's own frame, 0..1. */
+    _bakeAtlas(renderer, geo) {
+      geo.computeBoundingSphere();
+      const sp = geo.boundingSphere, r = sp.radius, C = IMP_CELL;
+      const mk = () => new THREE.WebGLRenderTarget(IMP_AZ * C, IMP_EL.length * C, {
+        generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true,
+      });
+      const color = mk(), normal = mk();
+      const scene = new THREE.Scene();
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, side: THREE.DoubleSide }));
+      scene.add(mesh);
+      const nMat = new THREE.ShaderMaterial({
+        side: THREE.DoubleSide,
+        vertexShader: 'varying vec3 vN; void main(){ vN = normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: 'varying vec3 vN; void main(){ vec3 n = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0); gl_FragColor = vec4(n * 0.5 + 0.5, 1.0); }',
+      });
+      const cam = new THREE.OrthographicCamera(-r, r, r, -r, 0.01, r * 6);
+      // (the empty texels: all zero, so a mipmap's colour over its alpha is the tree's own average,
+      // not darkened toward the background: the shader divides)
+      for (const [rt, m] of [[color, mesh.material], [normal, nMat]]) {
+        mesh.material = m;
+        renderer.setRenderTarget(rt);
+        renderer.setClearColor(0x000000, 0); rt.scissorTest = false; renderer.clear();
+        rt.scissorTest = true;
+        for (let j = 0; j < IMP_EL.length; j++) {
+          for (let i = 0; i < IMP_AZ; i++) {
+            const az = i / IMP_AZ * 2 * Math.PI, el = IMP_EL[j] * Math.PI / 180;
+            cam.position.set(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az)).multiplyScalar(r * 3).add(sp.center);
+            cam.up.set(0, 1, 0); cam.lookAt(sp.center); cam.updateMatrixWorld();
+            rt.viewport.set(i * C, j * C, C, C); rt.scissor.set(i * C, j * C, C, C);
+            renderer.setRenderTarget(rt);
+            renderer.render(scene, cam);
+          }
+        }
+        rt.scissorTest = false;
+      }
+      mesh.material.dispose(); nMat.dispose(); geo.dispose();
+      return { color: color.texture, normal: normal.texture, sphere: sp.clone(), targets: [color, normal] };
+    }
+
+    /** The edge blocks drawn as cards from [atlases] (type -> _bakeAtlas's). */
+    _useImpostors(atlases) {
+      const card = new THREE.PlaneGeometry(2, 2);
+      const mats = {};
+      let n = 0;
+      for (const lo of this.edgeTrees || []) {
+        const a = atlases[lo.userData.type];
+        if (!a) continue;
+        const near = lo.userData.nearCut || 0, key = lo.userData.type + ':' + near;
+        if (!mats[key]) mats[key] = impostorMaterial(a, near);
+        lo.geometry = card; lo.material = mats[key];
+        lo.castShadow = lo.receiveShadow = false;
+        n++;
+      }
+      this.impostors = n; // (for the tests and a look)
+      return n > 0;
     }
 
     /** Shows / hides a chunk's trees in its far block (a hidden instance has zero scale). */
@@ -1781,7 +2440,9 @@
       this._texel = (cam.right - cam.left) / sh.mapSize.x;
     }
 
-    update(dt, camPos, focus, wind) {
+    /** [blow]: how hard the drone's props blow (thrust over weight, 0 disarmed): the grass and the
+     *  trees under it bend away. */
+    update(dt, camPos, focus, wind, blow = 0) {
       this.time += dt;
       this.skyMat.uniforms.time.value = this.time;
       if (this.waterMat) this.waterMat.uniforms.time.value = this.time;
@@ -1821,7 +2482,10 @@
       }
       if (this._treeSway) { const v = this._treeSway.value; v.x = this.time; if (wind) { v.y = wind.x; v.z = wind.z; } }
       if (this.fine) this.fine.follow(f);
-      if (this.grass) this.grass.follow(f, this.time, wind);
+      if (this.grass) this.grass.follow(f, this.time, wind, blow);
+      if (this._treeWash) this._treeWash.value.set(f.x, f.y, f.z, Math.min(1.5, blow));
+      this._driftClouds(dt, wind);
+      if (this.outer) this._outerFollow(camPos);
       for (const o of this.dynamic) o.update(dt, this.time);
     }
 
@@ -1868,7 +2532,10 @@
         if (h.vx === undefined) { best.vx = undefined; best.vz = undefined; }
         best.custom = true; // (its top holds the drone by its feet: drone.js)
       }
-      if (best) return best;
+      // a roof or deck met from above holds the drone by its feet (drone.js drops most of that
+      // contact): a tree over it, or a box on it, is still met (a canopy over a real map's roof was
+      // flown through). Anything else custom wins as before.
+      if (best && !(best.ny > 0.7 && best.kind !== 'wire')) return best;
       const gx = Math.floor(pos.x / TREE_CELL), gz = Math.floor(pos.z / TREE_CELL);
       for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
         const arr = this.treeGrid.get(treeCellKey(gx + i, gz + j));
@@ -1921,7 +2588,7 @@
         if (this._boxHit(g.list, pos, radius, hit)) return hit;
       }
       for (const r of this.roofs) if (this._collideRoof(r, pos, radius, hit)) return hit;
-      return null;
+      return best;
     }
 
     /** The first box of [list] the sphere (pos, radius) overlaps, pushed out along the axis of
@@ -1974,5 +2641,5 @@
     addCollider(min, max, kind) { this.colliders.push({ min, max, kind }); }
   }
 
-  window.QWorld = { riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS, detailData, GROUND_TYPES, GROUND_REFS, groundRefs };
+  window.QWorld = { outerNearMaterial, OUTER_NEAR, impostorMaterial, IMP_AZ, IMP_EL, GrassCover, SUN_MASK, sunMaskSteps, skyLight, riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS, detailData, GROUND_TYPES, GROUND_REFS, groundRefs };
 })();

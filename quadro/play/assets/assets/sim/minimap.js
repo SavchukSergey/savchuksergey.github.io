@@ -76,12 +76,20 @@
     g.putImageData(img, 0, 0);
 
     const W = (x) => (x + half) / mpp;
-    // vegetation
-    for (const tr of world.vegetation || []) {
-      const big = tr.type === 'pine' || tr.type === 'broad';
-      g.fillStyle = tr.type === 'pine' ? 'rgba(20,55,25,0.75)' : tr.type === 'broad' ? 'rgba(35,70,25,0.7)' : 'rgba(90,90,50,0.6)';
-      const r = Math.max(0.8, (big ? 2.2 : 0.8) * tr.s / mpp);
-      g.beginPath(); g.arc(W(tr.x), W(tr.z), r, 0, Math.PI * 2); g.fill();
+    // vegetation: one path (and one fill) per kind, in slices: a real map's ~30k trees, each its
+    // own fill, held the page for a long moment
+    const KINDS = [['pine', 'rgba(20,55,25,0.75)', 2.2], ['broad', 'rgba(35,70,25,0.7)', 2.2], [null, 'rgba(90,90,50,0.6)', 0.8]];
+    for (const [kind, colour, size] of KINDS) {
+      g.fillStyle = colour;
+      g.beginPath();
+      let n = 0;
+      for (const tr of world.vegetation || []) {
+        if (kind ? tr.type !== kind : tr.type === 'pine' || tr.type === 'broad') continue;
+        const x = W(tr.x), y = W(tr.z), r = Math.max(0.8, size * tr.s / mpp);
+        g.moveTo(x + r, y); g.arc(x, y, r, 0, Math.PI * 2);
+        if (++n % 4000 === 0) { g.fill(); yield; g.beginPath(); }
+      }
+      g.fill();
     }
     // buildings
     g.fillStyle = '#d8d2c4'; g.strokeStyle = '#3a3530'; g.lineWidth = 1;
