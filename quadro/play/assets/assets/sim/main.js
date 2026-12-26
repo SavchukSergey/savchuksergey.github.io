@@ -561,7 +561,9 @@
         const weather = Object.prototype.hasOwnProperty.call(QWorld.WEATHERS, m.weather) ? m.weather : 'clear';
         const caps = renderer.capabilities;
         const vertexTextures = caps.maxVertexTextures >= 2 && (caps.isWebGL2 || renderer.extensions.has('OES_texture_float'));
-        const world = new World(scene, { map: mapId, quality: state.quality, time, weather, vertexTextures });
+        // a real map's files (the app downloads them: { map, photos }, each { url, integrity })
+        const files = m.files && typeof m.files === 'object' ? m.files : null;
+        const world = new World(scene, { map: mapId, quality: state.quality, time, weather, vertexTextures, files });
         const lesson = createLesson(m.lesson || 'free');
         if (m.lesson && lesson.id !== m.lesson) reportError(window.QI18n.t('unknownId', { id: String(m.lesson) }), true);
         // the world steps take ~70 % of the load, shaders and the minimap the rest

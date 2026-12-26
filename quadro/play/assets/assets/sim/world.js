@@ -192,20 +192,24 @@
    *  M }; null when it can't be had (no file, no DecompressionStream: the grid is then worked
    *  out, the same numbers, slower). */
   /** Loads an optional script of the sim (loader.js: its failing to load is no fatal error),
-   *  stamped with the page's version (?v=) so a cached old one isn't used. */
-  function loadScript(src) {
+   *  stamped with the page's version (?v=) so a cached old one isn't used. [file]: a downloaded
+   *  one instead ({ url, integrity }: the app's copy, or the site's, its hash checked). */
+  function loadScript(src, file) {
     return new Promise((res, rej) => {
       const el = document.createElement('script'), v = new URLSearchParams(location.search).get('v');
-      el.src = src + (v ? '?v=' + encodeURIComponent(v) : '');
+      if (file && file.url) {
+        el.src = file.url;
+        if (file.integrity) { el.integrity = file.integrity; el.crossOrigin = 'anonymous'; }
+      } else el.src = src + (v ? '?v=' + encodeURIComponent(v) : '');
       el.dataset.optional = '1';
       el.onload = res; el.onerror = () => rej(new Error(src + ' did not load'));
       document.head.appendChild(el);
     });
   }
 
-  async function bakedMap(id) {
+  async function bakedMap(id, file) {
     window.QBakedMaps = window.QBakedMaps || {};
-    if (!window.QBakedMaps[id]) await loadScript('maps/' + id + '.js');
+    if (!window.QBakedMaps[id]) await loadScript('maps/' + id + '.js', file);
     const b = window.QBakedMaps[id];
     delete window.QBakedMaps[id]; // (its strings: the next flight loads the file again, from the cache)
     return window.QTerrain.decodeMapFile(b, async (b64) => {
@@ -222,7 +226,7 @@
    *  px the near one at most) and smaller copies of their pixels for Terrain.colorAt (the vertices'
    *  colours, the minimap, the photo textures' choice of soil, grass or rock). Null when they can't
    *  be had. */
-  async function realPhotos(id, size, T) {
+  async function realPhotos(id, size, T, file) {
     const load = async (src) => {
       const img = new Image();
       img.src = src;
@@ -231,7 +235,7 @@
     };
     try {
       window.QMapPhotos = window.QMapPhotos || {};
-      if (!window.QMapPhotos[id]) await loadScript('maps/' + id + '-photos.js');
+      if (!window.QMapPhotos[id]) await loadScript('maps/' + id + '-photos.js', file);
       const urls = window.QMapPhotos[id];
       delete window.QMapPhotos[id]; // (its strings: the images keep what they need)
       const [near, far] = await Promise.all([load(urls.near), load(urls.far)]);
@@ -1029,9 +1033,10 @@
       let baked = null, ph = null;
       if (!this._sync && typeof DecompressionStream === 'function' && typeof document !== 'undefined' && typeof Image === 'function') {
         // (a real map's photos load alongside its grid, not after it)
-        const pp = this.terrain.def.real ? realPhotos(this.terrain.id, qualityOf(this.quality).photo || 2048, this.terrain).then((v) => { ph = { v }; }) : null;
+        const F = this.opts.files || {};
+        const pp = this.terrain.def.real ? realPhotos(this.terrain.id, qualityOf(this.quality).photo || 2048, this.terrain, F.photos).then((v) => { ph = { v }; }) : null;
         let got;
-        const p = bakedMap(this.terrain.id).then((v) => { got = { v }; }, (e) => { console.warn('saved map:', e && e.message); got = { v: null }; });
+        const p = bakedMap(this.terrain.id, F.map).then((v) => { got = { v }; }, (e) => { console.warn('saved map:', e && e.message); got = { v: null }; });
         while (!got) yield p;
         baked = got.v;
         // a real map: its far ground and forest came with the grid; its photos now
@@ -1369,10 +1374,15 @@
               // a real map: the aerial photos for its colours (the near one over the detailed
               // grid, faded into the far one over its last 60 m), both sampled everywhere (their
               // mipmaps need the derivatives outside any branch)
+              // On a wall a photo taken from above is stretched down it into streaks (the trees
+              // on its top run down the rock): there it is read blurred (a coarser mipmap: only
+              // its tone) and greyer, and the rock texture (side-on) gives the detail.
+              float qWall = smoothstep(0.35, 0.65, 1.0 - normalize(vWNorm).y);
               vec2 uN = (vWPos.xz - qPhotoN.xy) * qPhotoN.z, uF = (vWPos.xz - qPhotoF.xy) * qPhotoF.z;
-              vec3 cN = texture2D(tPhotoN, clamp(uN, 0.0, 1.0)).rgb, cF = texture2D(tPhotoF, clamp(uF, 0.0, 1.0)).rgb;
+              vec3 cN = texture2D(tPhotoN, clamp(uN, 0.0, 1.0), 7.0 * qWall).rgb, cF = texture2D(tPhotoF, clamp(uF, 0.0, 1.0), 3.0 * qWall).rgb;
               float edge = min(min(uN.x, 1.0 - uN.x), min(uN.y, 1.0 - uN.y)) / qPhotoN.z;
-              diffuseColor.rgb = mix(cF, cN, smoothstep(0.0, 60.0, edge)) * 1.25;
+              vec3 qP = mix(cF, cN, smoothstep(0.0, 60.0, edge));
+              diffuseColor.rgb = mix(qP, vec3(dot(qP, vec3(0.299, 0.587, 0.114))), 0.55 * qWall) * 1.25;
             }
             #endif
             {

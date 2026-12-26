@@ -83,8 +83,9 @@
       water: -1000,
       erosion: 0, smooth: true, // (measured: no rain on it, but the smooth surface between vertices)
       detail: 0.5, rockDetail: 0.8, texture: 0.45, // (the photo has its own detail: the close-up's only a touch)
-      // the photos' midday summer sun: high, from the south
-      sun: [-0.25, 0.8, 0.55],
+      // the photos' sun (tools/real-maps/sun.py: each map's own, from its buildings' shadows;
+      // swisstopo flies on summer mornings): this one if a map has none
+      sun: [0.6, 0.7, 0.37],
       skyTop: 0x2f6fd6, skyHorizon: 0xc6daf0, fog: 0xc9d9ea, fogDensity: 0.00018,
       sunColor: 0xfff6ea, cloudCover: 0.3,
       raw(N, x, z, T) { return T.far ? gridAt(T.far, x, z) : 0; },
@@ -325,17 +326,17 @@
     // Lauterbrunnen, Bernese Oberland: the meadows of the valley floor between the cliffs, 805 m
     // above the sea; the photo's afternoon sun from the west-south-west (the west wall's shadow
     // on the floor).
-    lauterbrunnen: realMap('Lauterbrunnen', 2636240, 1158760, { seed: 4646, sun: [-0.61, 0.71, 0.35] }),
+    lauterbrunnen: realMap('Lauterbrunnen', 2636240, 1158760, { seed: 4646, sun: [0.61, 0.70, 0.37] }),
     // Kleine Scheidegg (2030 m): the Eiger's north face 2 km away, the Jungfrau railway's station.
-    eiger: realMap('Eiger', 2640184, 1159576, { seed: 3967, fogDensity: 0.00012, heading: 106 }),
+    eiger: realMap('Eiger', 2640184, 1159576, { seed: 3967, sun: [0.60, 0.71, 0.37], fogDensity: 0.00012, heading: 106 }),
     // The Aletsch Glacier at Konkordiaplatz (2670 m): on the ice where its streams meet.
-    aletsch: realMap('Aletsch Glacier', 2645238, 1150173, { seed: 2670, fogDensity: 0.00012, heading: 160 }),
+    aletsch: realMap('Aletsch Glacier', 2645238, 1150173, { seed: 2670, sun: [0.13, 0.84, 0.52], fogDensity: 0.00012, heading: 160 }),
     // Gruyères (Fribourg): a field below the hill of the medieval town and its castle.
-    gruyeres: realMap('Gruyères', 2572918, 1158815, { seed: 1663, heading: 350 }),
+    gruyeres: realMap('Gruyères', 2572918, 1158815, { seed: 1663, sun: [0.50, 0.75, 0.42], heading: 350 }),
     // Schwägalp (1310 m): the pasture under Säntis's north face, its cable car's valley station.
-    saentis: realMap('Säntis', 2741804, 1235317, { seed: 2502, heading: 101 }),
+    saentis: realMap('Säntis', 2741804, 1235317, { seed: 2502, sun: [0.66, 0.67, 0.34], heading: 101 }),
     // Creux du Van (Jura): the pasture 60 m from the rim of the rock amphitheatre, 1440 m.
-    creuxduvan: realMap('Creux du Van', 2545867, 1198006, { seed: 1463, heading: 350 }),
+    creuxduvan: realMap('Creux du Van', 2545867, 1198006, { seed: 1463, sun: [0.61, 0.70, 0.37], heading: 350 }),
     canyon: {
       name: 'Desert Canyon',
       detail: 0.5, rockDetail: 1.5, // (sand: smooth; the walls: layered rock)

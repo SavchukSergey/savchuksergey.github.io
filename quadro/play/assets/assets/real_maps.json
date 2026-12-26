@@ -1,0 +1,74 @@
+{
+  "lauterbrunnen": {
+    "map": {
+      "file": "lauterbrunnen-bc5b7ecfa9c9.js",
+      "bytes": 728019,
+      "sha256": "bc5b7ecfa9c9f7baa9db72989b792ea18c6af662976d74a28903b81cf1a26bb1"
+    },
+    "photos": {
+      "file": "lauterbrunnen-photos-66d653ae4b0f.js",
+      "bytes": 6212829,
+      "sha256": "66d653ae4b0f461e1b7d3bafea274a4a3bda1d1f5ffabef3692b009f179d29f2"
+    }
+  },
+  "eiger": {
+    "map": {
+      "file": "eiger-63a00fe758af.js",
+      "bytes": 599121,
+      "sha256": "63a00fe758af6470000573d88bd68c25537ce6ed2fe4291cbd900f704a260147"
+    },
+    "photos": {
+      "file": "eiger-photos-c1a472233ba2.js",
+      "bytes": 5815317,
+      "sha256": "c1a472233ba2359ebca517403e14fcf23c1568eadefc078e11885ef3ac5517af"
+    }
+  },
+  "aletsch": {
+    "map": {
+      "file": "aletsch-29c754d3d5af.js",
+      "bytes": 495488,
+      "sha256": "29c754d3d5aff37371f6ffd89e426ff9dda8917699a10e423f79ecd6721d7660"
+    },
+    "photos": {
+      "file": "aletsch-photos-6f965cb02f8f.js",
+      "bytes": 7674481,
+      "sha256": "6f965cb02f8fb844a5c373d3294e947eebd817e6c98a3c5c5783afe74c3d933d"
+    }
+  },
+  "gruyeres": {
+    "map": {
+      "file": "gruyeres-b837a1a1250b.js",
+      "bytes": 877798,
+      "sha256": "b837a1a1250b8a60871758b982f94004092b9418b2f4fb9985a9a24a2abd01aa"
+    },
+    "photos": {
+      "file": "gruyeres-photos-92f2c643a0ad.js",
+      "bytes": 7101951,
+      "sha256": "92f2c643a0adc3d4240123bd25e0404f46429f81441856d6dad8d393b4871ef4"
+    }
+  },
+  "saentis": {
+    "map": {
+      "file": "saentis-51c87fdfc914.js",
+      "bytes": 596379,
+      "sha256": "51c87fdfc9145876094511dee32a89bb4082df7597e199f494d403c868c5339b"
+    },
+    "photos": {
+      "file": "saentis-photos-209835402204.js",
+      "bytes": 7299689,
+      "sha256": "2098354022046cbcaa8dc07e340cbb8e2b3539d2cb5c507800b99705022f56de"
+    }
+  },
+  "creuxduvan": {
+    "map": {
+      "file": "creuxduvan-20940f889aeb.js",
+      "bytes": 507933,
+      "sha256": "20940f889aebbb0674e21661ad91acf396490454b1d4ea42a6e9cd2375d341d6"
+    },
+    "photos": {
+      "file": "creuxduvan-photos-0155fa9a7f7c.js",
+      "bytes": 8043219,
+      "sha256": "0155fa9a7f7ccda575e1870914252111e17bba187ef8bafac13ae1eb09ce5fde"
+    }
+  }
+}

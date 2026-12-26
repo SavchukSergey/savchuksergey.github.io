@@ -396,13 +396,38 @@
 
   const BUILDING_TILE = 300; // m: the buildings' meshes, a tile each (culled apart: out of view, out of the shadow's box)
 
-  /** The buildings: flat faces (roofs the photo's colour, walls darker at the foot), one mesh a
-   *  BUILDING_TILE square (by each building's middle), and a TriCollider for all. */
+  /** A house's windows, drawn on its walls (qWin: the height above the building's foot, the
+   *  distance along the wall from the building's middle, 1 on a house's wall): a window 1.3 m tall every 2.6 m, a floor every 2.8 m from a sill 0.95 m up,
+   *  in a light frame. Smoothed over a pixel, and faded out where a window is a few pixels big
+   *  (no shimmer far off). */
+  function windowsShader(sh) {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec3 qWin;\nvarying vec3 vWin;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWin = qWin;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vWin;
+        // 1 inside [a, b] (smoothed over w), else 0
+        float qBand(float f, float a, float b, float w) { return smoothstep(a - w, a + w, f) * (1.0 - smoothstep(b - w, b + w, f)); }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        if (vWin.z > 0.5) {
+          vec2 q = vec2(vWin.y / 2.6, (vWin.x - 0.95) / 2.8), f = fract(q), w = max(fwidth(q), 1e-4);
+          float on = step(0.0, q.y) * (1.0 - smoothstep(0.2, 0.45, max(w.x, w.y)));
+          float frame = qBand(f.x, 0.27, 0.73, w.x) * qBand(f.y, 0.0, 0.5, w.y) * on;
+          float glass = qBand(f.x, 0.31, 0.69, w.x) * qBand(f.y, 0.03, 0.47, w.y) * on;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.6, 0.56), frame - glass);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.045, 0.06), glass);
+        }`);
+  }
+
+  /** The buildings: flat faces (roofs the photo's colour, walls darker at the foot, a house's
+   *  with windows), one mesh a BUILDING_TILE square (by each building's middle), and a
+   *  TriCollider for all. */
   function realBuildings(world, B) {
     const P = new Float32Array(B.v.length);
     for (let k = 0; k < B.v.length; k++) P[k] = B.v[k] / 10;
     const I = new Uint32Array(B.t.length);
-    const pos = new Float32Array(B.t.length * 3), nor = new Float32Array(B.t.length * 3), col = new Float32Array(B.t.length * 3);
+    const pos = new Float32Array(B.t.length * 3), nor = new Float32Array(B.t.length * 3), col = new Float32Array(B.t.length * 3), win = new Float32Array(B.t.length * 3);
     const roof = new THREE.Color(), wall = new THREE.Color(), c = new THREE.Color();
     let v0 = 0, t0 = 0, o = 0;
     const tiles = new Map(); // tile -> [[from, to] of pos, per building]
@@ -412,6 +437,9 @@
       wall.setRGB(B.c[k * 6 + 3] / 255, B.c[k * 6 + 4] / 255, B.c[k * 6 + 5] / 255, THREE.SRGBColorSpace);
       let base = Infinity;
       for (let i = 0; i < nv; i++) base = Math.min(base, P[(v0 + i) * 3 + 1]);
+      const house = !B.kinds || B.kinds[k] === 'h';
+      let mx = 0, mz = 0;
+      for (let i = 0; i < nv; i++) { mx += P[(v0 + i) * 3] / nv; mz += P[(v0 + i) * 3 + 2] / nv; }
       for (let t = 0; t < nt; t++) {
         const a = (v0 + B.t[(t0 + t) * 3]) * 3, b = (v0 + B.t[(t0 + t) * 3 + 1]) * 3, d = (v0 + B.t[(t0 + t) * 3 + 2]) * 3;
         I[(t0 + t) * 3] = a / 3; I[(t0 + t) * 3 + 1] = b / 3; I[(t0 + t) * 3 + 2] = d / 3;
@@ -424,6 +452,12 @@
           if (ny > 0.3) c.copy(roof);
           else c.copy(wall).multiplyScalar((ny < -0.3 ? 0.6 : 1) * (0.72 + 0.28 * Math.min(1, (P[q + 1] - base) / 2.5)));
           col[o] = c.r; col[o + 1] = c.g; col[o + 2] = c.b;
+          // along the wall from the building's middle, the same way however the triangle winds
+          // (measured from farther off, a wall's triangles' small tilts apart shift their windows)
+          let tx = -nz, tz = nx;
+          if (tx < -1e-3 || (Math.abs(tx) <= 1e-3 && tz < 0)) { tx = -tx; tz = -tz; }
+          const tl = Math.hypot(tx, tz) || 1;
+          win[o] = P[q + 1] - base; win[o + 1] = ((P[q] - mx) * tx + (P[q + 2] - mz) * tz) / tl; win[o + 2] = house && Math.abs(ny) < 0.3 ? 1 : 0;
           o += 3;
         }
       }
@@ -435,16 +469,22 @@
       v0 += nv; t0 += nt;
     }
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 });
+    mat.onBeforeCompile = windowsShader;
     for (const ranges of tiles.values()) {
       let n = 0;
       for (const [a, b] of ranges) n += b - a;
-      const tp = new Float32Array(n), tn = new Float32Array(n), tc = new Float32Array(n);
+      const tp = new Float32Array(n), tn = new Float32Array(n), tc = new Float32Array(n), tw = new Float32Array(n);
       let at = 0;
-      for (const [a, b] of ranges) { tp.set(pos.subarray(a, b), at); tn.set(nor.subarray(a, b), at); tc.set(col.subarray(a, b), at); at += b - a; }
+      for (const [a, b] of ranges) {
+        tp.set(pos.subarray(a, b), at); tn.set(nor.subarray(a, b), at); tc.set(col.subarray(a, b), at);
+        tw.set(win.subarray(a, b), at);
+        at += b - a;
+      }
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(tp, 3));
       g.setAttribute('normal', new THREE.BufferAttribute(tn, 3));
       g.setAttribute('color', new THREE.BufferAttribute(tc, 3));
+      g.setAttribute('qWin', new THREE.BufferAttribute(tw, 3));
       g.computeBoundingSphere();
       const mesh = new THREE.Mesh(g, mat);
       mesh.name = 'buildings';
