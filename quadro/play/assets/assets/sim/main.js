@@ -106,6 +106,13 @@
       try { post = window.QPost.create(THREE, renderer); } catch (e) { console.error(e); post = null; }
     }
     state.post = post; // (window.__sim.post: its exposure for a look)
+    // the FPV feed's pass (feed.js, #447): not on low; the post chain's scene target is multisampled
+    // already, else the feed's own is (as the screen would be)
+    feed = null;
+    if (Q.feedTaps > 0 && window.QFeed) {
+      try { feed = window.QFeed.create(THREE, renderer, { taps: Q.feedTaps, samples: !post && Q.antialias ? 4 : 0 }); } catch (e) { console.error(e); feed = null; }
+    }
+    state.feed = feed;
     camera.near = 0.05;
     camera.far = logDepth ? 12000 : 6000;
     camera.updateProjectionMatrix();
@@ -131,6 +138,7 @@
   overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), overlayMat));
 
   let post = null; // the post chain (ultra quality: post.js)
+  let feed = null; // the FPV feed's pass (feed.js)
   const tmpSize = new THREE.Vector2();
   function resize() {
     if (!renderer) return;
@@ -138,7 +146,11 @@
     const cap = window.QTerrain.qualityOf(state.quality).dprCap;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap) * state.resScale);
     renderer.setSize(w, h);
-    if (post) { const v = renderer.getDrawingBufferSize(tmpSize); post.setSize(v.x, v.y); }
+    if (post || feed) {
+      const v = renderer.getDrawingBufferSize(tmpSize);
+      if (post) post.setSize(v.x, v.y);
+      if (feed) feed.setSize(v.x, v.y);
+    }
     camera.aspect = w / h; camera.updateProjectionMatrix();
     overlayMat.uniforms.res.value.set(w, h);
   }
@@ -155,6 +167,9 @@
     cfg: {}, acc: 0, lsteps: 0, last: performance.now(), telemT: 0, lessonT: 0,
     fps: 60, fpsAcc: 0, fpsN: 0, camPos: new V3(), camSmooth: new V3(), gimbalQ: new THREE.Quaternion(), losQ: new THREE.Quaternion(),
     staticT: 0, lessonStatus: null, lessonDone: false,
+    // the FPV feed (#447): the camera's poses for the latency, the one shown, its turn rate (camera
+    // frame), the link's quality for the video (distance and terrain in the way)
+    feedHist: [], feedT: 0, feedQ: new THREE.Quaternion(), feedW: new V3(), feedShown: false, linkQ: 1, blockT: 0, block: 1,
     // statistics: cumulative since load (never reset), plus per-attempt clock
     odo: 0, air: 0, airborne: false, airT: 0, gndT: 0, attemptT: 0, attemptOn: false,
     // flight recording of the current attempt, the ghost of the best run, replay playback
@@ -205,6 +220,7 @@
       out.rates = r;
     }
     if (typeof c.sound === 'boolean') out.sound = c.sound;
+    if (['clean', 'digital', 'analog'].includes(c.feed)) out.feed = c.feed;
     // practice options (free flight): only a real true turns one on
     if (c.endlessBattery === true) out.endlessBattery = true;
     if (c.endlessSignal === true) out.endlessSignal = true;
@@ -615,8 +631,11 @@
         let tc = performance.now();
         // into what the frames draw into: the post chain's target on ultra (no tone mapping, linear
         // output: other programs than the screen's, which the first frame would compile again)
-        if (post) renderer.setRenderTarget(post.scene);
-        try { renderer.compile(scene, camera); } finally { if (post) renderer.setRenderTarget(null); }
+        // (with the FPV feed on, the scene goes into its target first, through the chain or not)
+        const into = post ? post.scene : feedKind() ? feed.target : null;
+        if (into) renderer.setRenderTarget(into);
+        try { renderer.compile(scene, camera); } finally { if (into) renderer.setRenderTarget(null); }
+        if (feed) { try { feed.compile(); } catch (e) { console.error(e); } }
         const tCompile = performance.now() - tc;
         // minimap: rendered while the loading screen is still up, so it doesn't stall the first
         // flying frames (it used to be drawn right after 'loaded')
@@ -678,6 +697,68 @@
   /** Where the pilot stands (x, z): behind the launch pad, opposite the heading at take-off. */
   function pilotX(d) { return pilotXZ(d)[0]; }
   function pilotZ(d) { return pilotXZ(d)[1]; }
+  /** The FPV feed's kind ('digital' | 'analog') when its pass is on, else null. Every view then
+   *  draws through it (the others plainly): the scene's programs are the same whatever the view
+   *  (a target's, not the screen's: a view change would compile them all again mid-flight). */
+  function feedKind() {
+    const k = state.cfg.feed;
+    return feed && (k === 'digital' || k === 'analog') ? k : null;
+  }
+
+  /** The FPV camera's pose (in camera, before the shake) as the feed shows it: from its latency
+   *  ago, held while a digital link has frozen; and the turn rate between the poses shown (for the
+   *  rolling shutter and the blur: the shake is the frame's, not the camera's turn). */
+  function feedPose(dt) {
+    const kind = feedKind(), H = state.feedHist;
+    state.feedT += dt;
+    if (!kind) { H.length = 0; state.feedShown = false; state.feedW.set(0, 0, 0); return; }
+    H.push({ t: state.feedT, p: camera.position.clone(), q: camera.quaternion.clone() });
+    const lat = window.QFeed.KINDS[kind].latency, want = state.feedT - lat;
+    while (H.length > 2 && H[1].t <= want) H.shift();
+    if (H.length > 1 && H[0].t <= want) {
+      const a = H[0], b = H[1], f = b.t > a.t ? Math.min(1, (want - a.t) / (b.t - a.t)) : 1;
+      camera.position.lerpVectors(a.p, b.p, f);
+      camera.quaternion.slerpQuaternions(a.q, b.q, f);
+    } else if (H.length) { camera.position.copy(H[0].p); camera.quaternion.copy(H[0].q); }
+    const look = window.QFeed.linkLook(kind, state.linkQ);
+    if (look.freeze && state.feedShown) { camera.position.copy(state.feedPos); camera.quaternion.copy(state.feedQ); }
+    // the turn rate: the step between the poses shown, in the camera's frame (none over a jump: a
+    // reset, a view change)
+    if (state.feedShown && dt > 0) {
+      tmpQ2.copy(state.feedQ).invert().multiply(camera.quaternion);
+      if (tmpQ2.w < 0) { tmpQ2.x = -tmpQ2.x; tmpQ2.y = -tmpQ2.y; tmpQ2.z = -tmpQ2.z; tmpQ2.w = -tmpQ2.w; }
+      const ang = 2 * Math.acos(Math.min(1, tmpQ2.w)), sn = Math.sqrt(Math.max(0, 1 - tmpQ2.w * tmpQ2.w));
+      if (ang > 1 || sn < 1e-9) state.feedW.set(0, 0, 0);
+      else state.feedW.set(tmpQ2.x, tmpQ2.y, tmpQ2.z).multiplyScalar(ang / sn / dt);
+    } else state.feedW.set(0, 0, 0);
+    state.feedPos = (state.feedPos || new V3()).copy(camera.position);
+    state.feedQ.copy(camera.quaternion);
+    state.feedShown = true;
+  }
+
+  /** The video link's quality (0..1): the distance's (the drone's rssi) and, a few times a second,
+   *  the ground between the pilot (eyes 1.7 m up) and the drone: 5.8 GHz video fades behind a hill
+   *  - though never lost by terrain alone (lessons fly behind ridges): the distance does that. */
+  function updateLink(dt, d) {
+    let obst = 1;
+    if (!d.endlessSignal) {
+      state.obstT = (state.obstT || 0) - dt;
+      if (state.obstT <= 0 || state.obst == null) {
+        state.obstT = 0.1;
+        const T = d.world.terrain, px = pilotX(d), pz = pilotZ(d), py = T.heightAt(px, pz) + 1.7;
+        let pen = 0;
+        for (let i = 1; i < 24; i++) {
+          const f = i / 24, x = px + (d.pos.x - px) * f, z = pz + (d.pos.z - pz) * f, y = py + (d.pos.y - py) * f;
+          pen = Math.max(pen, T.heightAt(x, z) - y);
+        }
+        state.obst = Math.max(0.35, 1 - pen / 8);
+      }
+      obst = state.obst;
+    }
+    const want = d.rssi * obst;
+    state.linkQ += (want - state.linkQ) * Math.min(1, dt / 0.25);
+  }
+
   function updateCamera(dt) {
     const d = state.drone, p = d.p;
     const fpv = state.view === 'fpv';
@@ -697,6 +778,9 @@
       } else {
         tmpQ.setFromAxisAngle(X_AXIS, tilt);
         camera.quaternion.copy(d.q).multiply(tmpQ);
+      }
+      feedPose(dt);
+      if (!p.gimbal) {
         // frame vibration + propwash shake
         const vib = (d.thrBase * 0.0015 + (d.vrs || 0) * 0.02) * (d.armed ? 1 : 0);
         if (vib > 0) {
@@ -1066,10 +1150,14 @@ load ms  ${perf.load}` : '');
     const blow = d.armed && !d.crashed ? Math.min(1.5, (d.motorThrust[0] + d.motorThrust[1] + d.motorThrust[2] + d.motorThrust[3]) / (d.p.mass * 9.81)) : 0;
     state.world.update(state.paused ? 0 : dt, camera.position, d.pos, d.wind, blow);
 
-    // video link degradation (FPV only)
+    // video link degradation (FPV only): the overlay's static; with the feed's pass (digital,
+    // analog) the link is the pass's, the overlay's only the crash's
+    const kind = feedKind();
     let noise = 0;
+    if (state.view !== 'fpv') { state.feedHist.length = 0; state.feedShown = false; }
     if (state.view === 'fpv') {
-      noise = Math.pow(1 - d.rssi, 1.6) * 0.95;
+      updateLink(state.paused ? 0 : dt, d);
+      noise = kind ? 0 : Math.pow(1 - d.rssi, 1.6) * 0.95;
       if (d.crashed) { state.staticT += dt; noise = Math.max(noise, Math.max(0, 0.7 - state.staticT * 0.5)); } else state.staticT = 0;
     }
     overlayMat.uniforms.amount.value = noise;
@@ -1078,7 +1166,24 @@ load ms  ${perf.load}` : '');
     const tR0 = performance.now();
     renderer.info.reset(); // (the frame's counts: the post chain renders a dozen times; autoReset is off)
     renderer.clear();
-    if (post) post.render(state.scene, camera, dt);
+    if (kind) {
+      // (the FPV view the feed's; the others plain)
+      const fpv = state.view === 'fpv', u = feed.uniforms;
+      const K = fpv ? window.QFeed.KINDS[kind] : window.QFeed.PLAIN, look = window.QFeed.linkLook(kind, fpv ? state.linkQ : 1);
+      u.uBarrel.value = fpv ? window.QFeed.barrelFor(camera.fov) : 0;
+      u.uFringe.value = K.fringe; u.uVignette.value = K.vignette;
+      u.uReadout.value = K.readout; u.uShutter.value = K.shutter;
+      u.uW.value.copy(state.feedW).clampLength(0, 30);
+      u.uTime.value = now / 1000;
+      u.uSnow.value = look.snow; u.uTear.value = look.tear; u.uColour.value = look.colour;
+      u.uBlock.value = look.block; u.uSoft.value = look.soft; u.uBlack.value = look.black;
+      const restore = feed.widen(camera);
+      renderer.setRenderTarget(feed.target);
+      if (post) post.render(state.scene, camera, dt);
+      else { renderer.clear(); renderer.render(state.scene, camera); }
+      restore();
+      feed.render(null, !post);
+    } else if (post) post.render(state.scene, camera, dt);
     else renderer.render(state.scene, camera);
     if (perf.on) perfFrame(now, tU0 - tP0, tR0 - tU0, performance.now() - tR0);
     if (noise > 0.01) renderer.render(overlayScene, overlayCam);
@@ -1155,7 +1260,7 @@ load ms  ${perf.load}` : '');
       state.input.roll = ax('ArrowRight', 'ArrowLeft');
     }, 16);
     load({ map: params.get('map') || 'hills', lesson: params.get('lesson') || 'free', quality: params.get('q') || 'high', perf: params.get('perf') === '1',
-      cfg: { preset: params.get('preset') || 'fpv', mode: params.get('mode') || 'angle', wind: 3, windDir: 325, turbulence: 0.5 }, view: params.get('view') || 'fpv',
+      cfg: { preset: params.get('preset') || 'fpv', mode: params.get('mode') || 'angle', wind: 3, windDir: 325, turbulence: 0.5, feed: params.get('feed') || 'clean' }, view: params.get('view') || 'fpv',
       time: params.get('time') || 'noon', weather: params.get('weather') || 'clear', demo: params.get('demo') || undefined });
   } else {
     send({ t: 'ready', softwareGpu: softwareGpu() });

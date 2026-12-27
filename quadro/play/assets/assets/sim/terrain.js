@@ -636,15 +636,15 @@
    *  bump); fineGrid: the smooth ground's grid near the drone (cells a side); grass: tufts'
    *  radius (m; 0: none); treeSpacing (m), treeDist (the farthest drawn as trees, m) and treeEdge (past it, every other one as a few triangles, to there; 0: none); treeDetail: the near trees branch by branch (world.js TREE_GEO_DETAIL); minimap (px); groundTex: the ground's photo textures' size (px; 0: none); photo: a real map's
    *  aerial photo's (px, at most); post: the post-processing chain (post.js); rain: streaks in a
-   *  downpour (scaled by its strength). */
+   *  downpour (scaled by its strength); feedTaps: the FPV feed's exposure samples (feed.js; 0: no feed pass). */
   const QUALITY = {
-    low:    { photo: 1024, dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  treeEdge: 0,    treeDetail: false, minimap: 512, groundTex: 0   , post: false, rain: 900 },
-    medium: { photo: 2048, dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  treeEdge: 1500, treeDetail: false, minimap: 768, groundTex: 512 , post: false, rain: 2200 },
-    high:   { photo: 4096, dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, treeEdge: 2600, treeDetail: true, minimap: 768, groundTex: 1024, post: false, rain: 4500 },
+    low:    { photo: 1024, dprCap: 1,   antialias: false, shadows: null,      shadowMap: 0,    logDepth: false, meshStride: 2, lowShader: true,  fineGrid: 64,  grass: 0,  treeSpacing: 13,  treeDist: 600,  treeEdge: 0,    treeDetail: false, minimap: 512, groundTex: 0   , post: false, rain: 900, feedTaps: 0 },
+    medium: { photo: 2048, dprCap: 1.5, antialias: true,  shadows: 'pcf',     shadowMap: 1024, logDepth: false, meshStride: 1, lowShader: false, fineGrid: 96,  grass: 22, treeSpacing: 10,  treeDist: 900,  treeEdge: 1500, treeDetail: false, minimap: 768, groundTex: 512 , post: false, rain: 2200, feedTaps: 3 },
+    high:   { photo: 4096, dprCap: 2,   antialias: true,  shadows: 'pcf',     shadowMap: 2048, logDepth: true,  meshStride: 1, lowShader: false, fineGrid: 128, grass: 30, treeSpacing: 8.5, treeDist: 1100, treeEdge: 2600, treeDetail: true, minimap: 768, groundTex: 1024, post: false, rain: 4500, feedTaps: 4 },
   };
   // ultra (#424): high, with farther trees, a sharper shadow map, and the post chain (post.js:
   // bloom, automatic exposure, a grade; its own multisampling, so none on the canvas). For desktops.
-  QUALITY.ultra = Object.assign({}, QUALITY.high, { antialias: false, shadowMap: 4096, treeDist: 1400, treeEdge: 3200, post: true });
+  QUALITY.ultra = Object.assign({}, QUALITY.high, { antialias: false, shadowMap: 4096, treeDist: 1400, treeEdge: 3200, post: true, feedTaps: 6 });
   /** A quality's settings (an unknown one: high's, as the page defaults to). */
   const qualityOf = (q) => QUALITY[q] || QUALITY.high;
 

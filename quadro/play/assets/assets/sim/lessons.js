@@ -1040,6 +1040,8 @@
       // (the way down of a loop or a Split-S, nose down and fast, is part of that trick, not a dive)
       if (fw.y < -0.7 && d.vel.y < -8) { if (!this.dive) this.dive = { y0: d.pos.y, inTrick: !!this.m && (this.m.pitch > 1 || Math.abs(this.m.roll) > 1) }; }
       else if (this.dive && this.dive.inTrick && d.vel.y > -3) this.dive = null;
+      // (a dive that ends in a crash: the crash says it; not a dive pulled out of, even up in a tree)
+      else if (this.dive && d.crashed) this.dive = null;
       else if (this.dive && d.vel.y > -3) {
         const drop = this.dive.y0 - d.pos.y;
         const checks = [
@@ -1055,11 +1057,11 @@
       }
       // ---- rotating manoeuvres
       if (!this.m) {
-        if (wm > 2.5) this.m = { pitch: 0, roll: 0, y0: d.pos.y, maxY: d.pos.y, vx: d.vel.x, vz: d.vel.z, calm: 0, still: 0, first: null };
+        if (wm > TrickDetector.START_RATE) this.m = { pitch: 0, roll: 0, y0: d.pos.y, maxY: d.pos.y, vx: d.vel.x, vz: d.vel.z, calm: 0, still: 0, first: null, minUp: 1 };
       }
       if (this.m) {
         const m = this.m;
-        m.pitch += w.x * dt; m.roll += w.z * dt; m.maxY = Math.max(m.maxY, d.pos.y);
+        m.pitch += w.x * dt; m.roll += w.z * dt; m.maxY = Math.max(m.maxY, d.pos.y); m.minUp = Math.min(m.minUp, up.y);
         // which axis turned first (a Split-S starts with the roll, a Matty flip with the pitch)
         if (!m.first) { if (Math.abs(m.roll) > 1) m.first = 'roll'; else if (Math.abs(m.pitch) > 1) m.first = 'pitch'; }
         const calm = wm < 1.5;
@@ -1085,8 +1087,12 @@
       const turn = s1 < 2 || s0 < 0.5 ? 0 : Math.acos(clamp((m.vx * d.vel.x + m.vz * d.vel.z) / (s0 * s1), -1, 1)) * DEG;
       const dy = d.pos.y - m.y0, climb = m.maxY - m.y0, back = m.pitch > 0;
       // the trick it was meant as, from its shape
+      // every trick goes upside down (over the top of a loop, a flip, a half roll): a banked turn
+      // turns the body as much but doesn't, and is no attempt at one. (A Split-S rolled short,
+      // ~110 deg, goes as far over as the steepest turn: that pull counts as one rolled short.)
       let trick = null;
-      if (m.first === 'roll' && R >= 60 && P >= 90 && back) trick = 'splits';
+      if (m.first === 'roll' && R >= 60 && P >= 90 && back && m.minUp < TrickDetector.ROLLED) trick = 'splits';
+      else if (m.minUp > TrickDetector.INVERTED) return null;
       else if (m.first === 'pitch' && back && P >= 120) trick = R >= 90 ? 'matty' : P >= 250 || turn < 90 ? 'powerloop' : 'matty';
       else if (back && P >= 300 && R < 90) trick = 'powerloop';
       if (!trick) return null;
@@ -1112,6 +1118,11 @@
     }
   }
   TrickDetector.DIVE_DROP = 25; // m
+  // rad/s that starts following a manoeuvre: a smooth power loop on a third of the stick turns at
+  // ~2.3 (a 2.7 s loop: 2.5 missed it) (ends after 0.4 s turning slower than 1.5, the right way up)
+  TrickDetector.START_RATE = 1.8;
+  TrickDetector.INVERTED = -0.5; // up.y a loop or flip gets below (upside down, give or take 60 deg)
+  TrickDetector.ROLLED = -0.2;   // up.y a Split-S's half roll gets below (past ~100 deg)
   TrickDetector.PAUSE = 4;      // s calm upside down that ends a manoeuvre all the same
   // the height to start each trick from (the explainer's step 1): the practice flight's "ready" check
   TrickDetector.START_ALT = { powerloop: 30, splits: 20, matty: 10, dive: 40 };

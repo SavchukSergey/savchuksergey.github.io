@@ -26,7 +26,7 @@
     }
   }, true);
   var v = new URLSearchParams(location.search).get('v');
-  var files = ['i18n.js', 'three.min.js', 'noise.js', 'terrain.js', 'world.js', 'structures.js', 'drone.js', 'models.js', 'lessons.js', 'missions.js', 'replay.js', 'coach.js', 'tricks.js', 'audio.js', 'minimap.js', 'post.js', 'main.js'];
+  var files = ['i18n.js', 'three.min.js', 'noise.js', 'terrain.js', 'world.js', 'structures.js', 'drone.js', 'models.js', 'lessons.js', 'missions.js', 'replay.js', 'coach.js', 'tricks.js', 'audio.js', 'minimap.js', 'post.js', 'feed.js', 'main.js'];
   // document.write from this parser-blocking script: the files run in order, before the page ends
   for (var i = 0; i < files.length; i++) {
     document.write('<script src="' + files[i] + (v ? '?v=' + encodeURIComponent(v) : '') + '"><\/script>');
