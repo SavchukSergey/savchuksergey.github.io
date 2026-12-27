@@ -66,6 +66,10 @@
   /** The post chain for [renderer] (three.js). render() draws the scene through it to the screen
    *  (or the renderer's present target); setSize() follows the drawing buffer. */
   function create(THREE, renderer) {
+    // drawing into half floats needs an extension even on WebGL2; without it the frames would be
+    // black, so no chain at all (main.js draws straight to the screen then)
+    const ext = renderer.extensions;
+    if (!(ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float'))) throw new Error('post: no float render targets');
     const half = { type: THREE.HalfFloatType, depthBuffer: false };
     const scene = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
     const lum = new THREE.WebGLRenderTarget(64, 64, Object.assign({ generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }, half));
@@ -88,6 +92,21 @@
     let flip = 0, first = true;
     const pass = (m, target) => { quad.material = m; renderer.setRenderTarget(target); renderer.render(qScene, qCam); };
 
+    // the scene's (multisampled) and a bloom target, drawn into once: complete, or no chain
+    {
+      const gl = renderer.getContext(), was = renderer.getRenderTarget();
+      try {
+        for (const t of [scene, down[0]]) {
+          renderer.setRenderTarget(t); renderer.clear();
+          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('post: render target incomplete');
+        }
+      } catch (e) {
+        renderer.setRenderTarget(was);
+        for (const t of [scene, lum, ...exp, ...down, ...up]) t.dispose();
+        throw e;
+      }
+      renderer.setRenderTarget(was);
+    }
     return {
       scene,
       /** The passes' uniforms (uBloom, uGhost, uThreshold, uRef...): for tuning by hand. */

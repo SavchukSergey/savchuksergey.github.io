@@ -339,7 +339,7 @@
 
     reset(pos, yaw) {
       this._surfY = undefined; this._surfN = 0;
-      this.agl = 0; this.hgt = 0; // read by telemetry before the first physics step
+      this.agl = 0; this.hgt = 0; this.hgtSensed = 0; this._waterY = undefined; // read by telemetry before the first physics step
       const t = this.world.terrain;
       const x = pos ? pos.x : 0, z = pos ? pos.z : 0;
       this.home = new V3(x, t.heightAt(x, z), z);
@@ -625,7 +625,7 @@
         let tvy = s > 0 ? s * (p.gpsClimbRate || TUNING.gpsClimbRate) : s * (p.gpsDescentRate || TUNING.gpsDescentRate);
         // landing protection (as camera drones do with their downward sensors): the descent slows
         // down close to the ground, so a full down stick ends in a soft touchdown, not a crash
-        if (tvy < 0) tvy = Math.max(tvy, -(TUNING.landingSpeed + TUNING.landingSlowdown * Math.max(0, this.hgt ?? this.agl ?? 10)));
+        if (tvy < 0) tvy = Math.max(tvy, -(TUNING.landingSpeed + TUNING.landingSlowdown * Math.max(0, this.hgtSensed ?? this.hgt ?? this.agl ?? 10)));
         // altitude hold: with the throttle centred, lock the height and steer back to it
         if (s === 0 && mode !== 'failsafe' && !this.onGround) {
           if (!this.altHoldActive && Math.abs(this.vel.y) < 0.5) { this.altHoldActive = true; this.altHold = this.pos.y; }
@@ -647,7 +647,7 @@
         }
         if (rth && !this.forceLand) {
           tvy = rth.vy;
-          if (tvy < 0) tvy = Math.max(tvy, -(TUNING.landingSpeed + TUNING.landingSlowdown * Math.max(0, this.hgt ?? this.agl ?? 10)));
+          if (tvy < 0) tvy = Math.max(tvy, -(TUNING.landingSpeed + TUNING.landingSlowdown * Math.max(0, this.hgtSensed ?? this.hgt ?? this.agl ?? 10)));
         }
         // velocity PI -> acceleration
         const evx = tvx - this.vel.x, evz = tvz - this.vel.z, evy = tvy - this.vel.y;
@@ -907,18 +907,24 @@
       if (this.soc < 0.02 && this.armed) { const k = this.soc / 0.02; for (let i = 0; i < 4; i++) this.motorCmd[i] *= k; }
       const vf = this.voltage / this.vref;
 
-      // wind (log profile with height above ground; gusts)
-      const agl = this.pos.y - terrain.heightAt(this.pos.x, this.pos.z);
+      // wind (log profile with height above ground; gusts). Over a lake or a river: above its
+      // surface, not its bed (#440: the OSD, the wind profile and the ground effect all read the bed)
+      const gnd = terrain.heightAt(this.pos.x, this.pos.z);
+      const agl = this.pos.y - Math.max(gnd, this._waterY ?? -Infinity);
       // height above whatever is below (roofs, platforms, terrain) for ground effect and landing
       // protection; the scan over the buildings runs at ~50 Hz, the terrain part every step
       if (--this._surfN <= 0 || this._surfY === undefined) {
         this._surfN = 10;
         this._surfY = world.surfaceBelow ? world.surfaceBelow(this.pos.x, this.pos.y, this.pos.z) : -Infinity;
+        this._waterY = terrain.waterAt ? terrain.waterAt(this.pos.x, this.pos.z) : -Infinity;
         this._leeT = this._lee(terrain);
         this._slopeT = this._windSlope(terrain);
       }
       const hgt = Math.min(agl, this.pos.y - Math.min(this._surfY, this.pos.y));
       this.hgt = hgt;
+      // what a camera drone's downward sensors make of it: water fools them (DJI warns of it), so
+      // landing protection sees through to the bed and doesn't slow for the surface (deliberate)
+      this.hgtSensed = Math.min(this.pos.y - gnd, this.pos.y - Math.min(this._surfY, this.pos.y));
       const hf = clamp(Math.log(Math.max(agl, 0.3) / 0.15) / Math.log(10 / 0.15), 0.15, 1.4);
       // lee of terrain: the mean wind drops and the air behind the ridge is rough (rotor turbulence:
       // stronger, shorter gusts). Faded over 0.3 s, as it is sampled at ~50 Hz.
@@ -1125,14 +1131,24 @@
       // ---- obstacles
       // up to three contacts a step, each pushed out before the next is looked for: into an inside
       // corner (two walls) the one resolved alone let the other push the drone through it
+      // the drone's shape: a flat ellipsoid, as wide as the props reach (between the tips along an
+      // axis and on a diagonal: the motors sit at +-arm each way) and as tall as the frame (#441).
+      // The colliders take a sphere: the widest one finds the contacts, and each contact's depth is
+      // then cut back to the ellipsoid's own reach along its normal (exact against a flat face).
+      const rH = p.arm * 1.207 + p.propR, rV = Math.max(0.05, p.arm * 0.5);
       for (let pass = 0; pass < 3; pass++) {
-        let hit = world.collide(this.pos, p.arm * 1.6);
+        let hit = world.collide(this.pos, rH);
         // a deck (the boat, a real map's roof) met from above holds the drone up by its feet, not by
         // the whole sphere round it (which floated an Inspire 36 cm over the deck): the contact
         // begins where the feet ([Drone.FOOT] below the centre) reach the top. (A box house's top:
         // world.solidTopAt, its contact points.)
         if (hit && (hit.kind === 'boat' || (hit.kind === 'building' && hit.custom)) && hit.ny > 0.7) {
-          const d2 = hit.depth - (p.arm * 1.6 - Drone.FOOT);
+          const d2 = hit.depth - (rH - Drone.FOOT);
+          if (d2 <= 0) hit = null;
+          else hit.depth = d2;
+        } else if (hit) {
+          const ny2 = hit.ny * hit.ny, reach = Math.sqrt(rH * rH * (1 - ny2) + rV * rV * ny2);
+          const d2 = hit.depth - (rH - reach);
           if (d2 <= 0) hit = null;
           else hit.depth = d2;
         }
@@ -1143,7 +1159,9 @@
           const top = hit.ny > 0.7 && hit.kind !== 'tree' && hit.kind !== 'wire';
           // a power line: the props catch in it, however slowly they meet it
           if (hit.kind === 'wire' && !this.crashed) this.crashAs('crashWire');
-          if (hit.kind === 'tree' && hit.ny > 0.5 && vn < -TUNING.canopySnagSpeed && !this.crashed) this.crashAs('crashTreeTop');
+          // (by the descent, on any part of the canopy facing up at all: its sloped shoulder caught the
+          // props as surely as its top, and the wider drone meets the shoulder first, #441)
+          if (hit.kind === 'tree' && hit.ny > 0.1 && this.vel.y < -TUNING.canopySnagSpeed && !this.crashed) this.crashAs('crashTreeTop');
           if (top) {
             this.onGround = true;
             if (vn < 0) {

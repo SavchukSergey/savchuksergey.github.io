@@ -137,6 +137,43 @@
     return { data, w, h, k: kSky };
   }
 
+  let whiteTex = null;
+  /** The shared uniforms back to a world without bakes (#445): they live in three.js's own
+   *  tables (patchFog), and a mask baked for the last map (qSunGrid.w = 1) stayed on for the next
+   *  even where that one bakes none (low, a real map without a bearing). Also where the clouds'
+   *  noise is first made (~1 MB: not at script load, before the loading screen shows). Run first
+   *  in a build, before any material takes its copy of them. */
+  function resetShared() {
+    if (!whiteTex) { whiteTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); whiteTex.needsUpdate = true; }
+    SUN_MASK.qSunMask.value = whiteTex;
+    Object.assign(SUN_MASK.qSunGrid.value, { x: 0, y: 0, z: 0, w: 0 });
+    Object.assign(SUN_MASK.qCloud.value, { x: 0, y: 0, z: 0, w: 0 });
+    SUN_MASK.tCloud.value = noiseTexture();
+  }
+
+  /** A tree's instance: its matrix (a turn about y, its size, a little taller or shorter) into
+   *  [m] and its tint into [col]. */
+  const treeInstance = (() => {
+    const q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    return (t, m, col) => {
+      q.setFromAxisAngle(up, t.rot); s.set(t.s, t.s * (0.85 + t.c * 0.3), t.s); p.set(t.x, t.y, t.z);
+      m.compose(p, q, s);
+      col.setRGB(0.8 + t.c * 0.35, 0.85 + ((t.c * 7.3) % 1) * 0.3, 0.8 + ((t.c * 3.1) % 1) * 0.2);
+    };
+  })();
+
+  /** The ground's height at (x, z) for the bakes: bilinear on [T]'s grid (heightAt's smooth
+   *  16-point surface cost them most of their time; they need no more), past it heightAt. */
+  function gridGround(T) {
+    const H = T.H, n = T.n, segs = T.segs, inv = 1 / T.step, half = T.half;
+    return (x, z) => {
+      const fx = (x + half) * inv, fz = (z + half) * inv, i = Math.floor(fx), j = Math.floor(fz);
+      if (!H || i < 0 || j < 0 || i >= segs || j >= segs) return T.heightAt(x, z);
+      const u = fx - i, v = fz - j, k = j * n + i;
+      return (H[k] * (1 - u) + H[k + 1] * u) * (1 - v) + (H[k + n] * (1 - u) + H[k + n + 1] * u) * v;
+    };
+  }
+
   function noiseTexture() {
     if (noiseTex) return noiseTex;
     const d = noiseData(), t = new THREE.DataTexture(d.data, d.size, d.size, THREE.RGBAFormat);
@@ -785,11 +822,7 @@
     let done = 0;
     for (let i = 1; i < parts.length; i++) {
       if (!parts[i].includes(ret)) continue;
-      parts[i] = parts[i].replace(ret, 'vec2 qEdge = abs(shadowCoord.xy * 2.0 - 1.0);\nshadow = mix(shadow, 1.0, smoothstep(0.8, 1.0, max(qEdge.x, qEdge.y)));\n' +
-        // the land's own shadows, baked (SUN_MASK; vFogWorld: the fog code's world position)
-        '#ifdef USE_FOG\nif (qSunGrid.w > 0.5) { vec2 qSU = (vFogWorld.xz - qSunGrid.xy) * qSunGrid.z;\n' +
-        'if (qSU.x > 0.0 && qSU.x < 1.0 && qSU.y > 0.0 && qSU.y < 1.0) shadow = min(shadow, texture2D(qSunMask, qSU).r); }\n' +
-        'shadow *= qCloudShade(vFogWorld);\n#endif\n' + ret);
+      parts[i] = parts[i].replace(ret, 'vec2 qEdge = abs(shadowCoord.xy * 2.0 - 1.0);\nshadow = mix(shadow, 1.0, smoothstep(0.8, 1.0, max(qEdge.x, qEdge.y)));\n' + ret);
       done++;
     }
     if (done) C.shadowmap_pars_fragment = parts.join('float getShadow(');
@@ -813,9 +846,18 @@
       float qCloudShade(vec3 w) {
         if (qCloud.w <= 0.0) return 1.0;
         vec2 p = (w.xz + qCloud.xy) * (1.0 / 38400.0);
-        float n = 0.55 * texture2D(tCloud, p).r + 0.3 * texture2D(tCloud, p * 2.03 + 0.37).g + 0.15 * texture2D(tCloud, p * 4.11 + 0.71).b;
+        // (whole multiples: every octave repeats where the first does, so the drift's wrap doesn't jump, #438)
+        float n = 0.55 * texture2D(tCloud, p).r + 0.3 * texture2D(tCloud, p * 2.0 + 0.37).g + 0.15 * texture2D(tCloud, p * 4.0 + 0.71).b;
         n = clamp((n - 0.5) * 2.6 + 0.5, 0.0, 1.0); // (three octaves averaged sit near the middle: spread back out)
         return 1.0 - qCloud.w * smoothstep(1.0 - qCloud.z - 0.05, 1.0 - qCloud.z + 0.3, n);
+      }
+      // the sun at a point past the shadow map's reach: the land's own shadows, baked (SUN_MASK),
+      // and the clouds'. 1: in full sun.
+      float qFarShade(vec3 w) {
+        float s = qCloudShade(w);
+        if (qSunGrid.w > 0.5) { vec2 u = (w.xz - qSunGrid.xy) * qSunGrid.z;
+          if (u.x > 0.0 && u.x < 1.0 && u.y > 0.0 && u.y < 1.0) s *= texture2D(qSunMask, u).r; }
+        return s;
       }
       #ifdef FOG_EXP2
         uniform float fogDensity;
@@ -845,11 +887,13 @@
       gl_FragColor.rgb = mix(gl_FragColor.rgb, qAir, fogFactor);
     #endif
     `;
+    // the mountains' and the clouds' shadows on every lit material (ground, trees, cards, buildings,
+    // the drone), on the direct light: not inside getShadow, which three.js calls only for meshes
+    // that take the shadow map, and only while it is on (adaptive quality turns it off) (#436)
+    C.lights_fragment_end += '\n#ifdef USE_FOG\n{ float qFS = qFarShade(vFogWorld); reflectedLight.directDiffuse *= qFS; reflectedLight.directSpecular *= qFS; }\n#endif\n';
     // every material three.js fogs gets the two (the built-in ones and ShaderMaterials merging UniformsLib.fog)
     // (a white texel until a map's mask is baked)
-    SUN_MASK.qSunMask.value = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
-    SUN_MASK.qSunMask.value.needsUpdate = true;
-    SUN_MASK.tCloud.value = noiseTexture();
+    // (the mask and the clouds' noise: set per world, resetShared)
     Object.assign(THREE.UniformsLib.fog, AIR, SUN_MASK);
     for (const k in THREE.ShaderLib) { const u = THREE.ShaderLib[k].uniforms; if (u && u.fogColor) Object.assign(u, AIR, SUN_MASK); }
   })();
@@ -1059,6 +1103,10 @@
   // the trees past the map's edge (#429): how far past it (m), drawn as trees within OUTER_NEAR of
   // the camera (cards past it), grid cells (m)
   const OUTER_REACH = 3000, OUTER_NEAR = 500, OUTER_CELL = 250;
+  // how far the camera moves before the far cards are refilled (m; the near trees: every 40 m)
+  const OUTER_FAR_STEP = 250;
+  /** An outer-tree grid cell's key (cells within +-2^20 of the centre). */
+  const outerCell = (cx, cz) => (cx + 1048576) * 2097152 + (cz + 1048576);
   /** The outer trees' own material near the camera: the trees' (lit as they are), each tree gone
    *  past OUTER_NEAR (the cards take it from there, cut at the same distance: no seam). */
   function outerNearMaterial() {
@@ -1068,10 +1116,7 @@
       sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
         { vec3 qOC = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
           if (distance(qOC.xz, cameraPosition.xz) > ${OUTER_NEAR.toFixed(1)}) transformed = vec3(0.0); }`);
-      sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-        #if defined( USE_FOG ) && defined( USE_SHADOWMAP )
-        { float qOS = qCloudShade(vFogWorld); reflectedLight.directDiffuse *= qOS; reflectedLight.directSpecular *= qOS; }
-        #endif`);
+      // (the mountains' and clouds' shadows: in lights_fragment_end itself, patchFog)
     };
     return mat;
   }
@@ -1115,18 +1160,19 @@
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', '#include <common>\nuniform sampler2D qAlb, qNrm;\nvarying vec2 qUv;\nvarying vec2 qCS;')
         .replace('#include <color_fragment>', `#include <color_fragment>
-          vec4 qA = texture2D(qAlb, qUv);
+          // the atlas's mip level here, at most 4 (4x4 texels a cell): past it a pine's alpha (its
+          // coverage ~0.2) averages below the test and the far forest thinned out; at 4 as many
+          // texels pass as the tree covers, and the cells don't bleed into each other (#438)
+          vec2 qTs = qUv * vec2(${IMP_AZ * IMP_CELL}.0, ${IMP_EL.length * IMP_CELL}.0);
+          float qLod = clamp(0.5 * log2(max(dot(dFdx(qTs), dFdx(qTs)), dot(dFdy(qTs), dFdy(qTs)))), 0.0, 4.0);
+          vec4 qA = textureLod(qAlb, qUv, qLod);
           if (qA.a < 0.4) discard;
           diffuseColor.rgb *= qA.rgb / qA.a;`)
         .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
-          { vec4 qNa = texture2D(qNrm, qUv); vec3 qN = qNa.xyz / max(qNa.a, 1e-3) * 2.0 - 1.0;
+          { vec4 qNa = textureLod(qNrm, qUv, qLod); vec3 qN = qNa.xyz / max(qNa.a, 1e-3) * 2.0 - 1.0;
             qN = vec3(qCS.x * qN.x + qCS.y * qN.z, qN.y, -qCS.y * qN.x + qCS.x * qN.z);
-            normal = normalize((viewMatrix * vec4(qN, 0.0)).xyz); nonPerturbedNormal = normal; }`)
-        // the clouds' shadows, as on the trees
-        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-          #if defined( USE_FOG ) && defined( USE_SHADOWMAP )
-          { float qCS2 = qCloudShade(vFogWorld); reflectedLight.directDiffuse *= qCS2; reflectedLight.directSpecular *= qCS2; }
-          #endif`);
+            normal = normalize((viewMatrix * vec4(qN, 0.0)).xyz); nonPerturbedNormal = normal; }`);
+        // (the mountains' and clouds' shadows: in lights_fragment_end itself, patchFog)
     };
     mat.userData.impostor = u;
     return mat;
@@ -1277,6 +1323,7 @@
      *  [{key, label, weight, run}]; weight is the step's rough share of the build time. Timings
      *  (ms per key) end up in this.timings for the performance readout. */
     buildSteps(lesson) {
+      resetShared();
       const T = this.timings = {};
       const tr = window.QI18n.t; // step labels in the player's language (i18n.js)
       // run(): does the step, or (for the long ones, generator functions) returns an iterator the
@@ -1341,7 +1388,7 @@
       }
       if (!trees.length) return;
       // per type: the matrices and colours, and a grid of cells holding their indices
-      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), col = new THREE.Color();
+      const m = new THREE.Matrix4(), col = new THREE.Color();
       const nearMat = outerNearMaterial(), edgeR = Q.treeEdge;
       this.outer = { types: [], last: null, edgeR };
       this.edgeTrees = this.edgeTrees || [];
@@ -1350,10 +1397,9 @@
         if (!list.length) continue;
         const M = new Float32Array(list.length * 16), C = new Float32Array(list.length * 3), cells = new Map();
         list.forEach((t, i) => {
-          q.setFromAxisAngle(up, t.rot); s.set(t.s, t.s * (0.85 + t.c * 0.3), t.s); p.set(t.x, t.y, t.z);
-          m.compose(p, q, s).toArray(M, i * 16);
-          col.setRGB(0.8 + t.c * 0.35, 0.85 + ((t.c * 7.3) % 1) * 0.3, 0.8 + ((t.c * 3.1) % 1) * 0.2).toArray(C, i * 3);
-          const k = Math.floor(t.x / OUTER_CELL) + ',' + Math.floor(t.z / OUTER_CELL);
+          treeInstance(t, m, col);
+          m.toArray(M, i * 16); col.toArray(C, i * 3);
+          const k = outerCell(Math.floor(t.x / OUTER_CELL), Math.floor(t.z / OUTER_CELL));
           if (!cells.has(k)) cells.set(k, []);
           cells.get(k).push(i);
         });
@@ -1369,7 +1415,7 @@
         // (as many as the circles can hold: the density of the list, with room to spare)
         const per = list.length / Math.max(1, (2 * R) * (2 * R) - (2 * h0) * (2 * h0));
         const capNear = Math.min(list.length, Math.ceil(per * Math.PI * (OUTER_NEAR + 100) ** 2 * 2) + 64);
-        const capFar = Math.min(list.length, Math.ceil(per * Math.PI * (edgeR + 200) ** 2 * 1.5) + 64);
+        const capFar = Math.min(list.length, Math.ceil(per * Math.PI * (edgeR + 100 + OUTER_FAR_STEP) ** 2 * 1.5) + 64);
         const near = mk(TREE_GEO[type](), nearMat, capNear); // (the map's own nearer model: a few hundred at once)
         near.castShadow = true;
         const far = mk(TREE_EDGE_GEO[type](), this._treeMat || near.material, capFar);
@@ -1383,28 +1429,41 @@
     /** Refills the outer trees' meshes round [cam] (when it has moved 40 m): the nearest within
      *  OUTER_NEAR (and a margin: the shader cuts at it), the cards to the far trees' distance. */
     _outerFollow(cam) {
-      const o = this.outer;
-      if (o.last && Math.hypot(cam.x - o.last.x, cam.z - o.last.z) < 40) return;
-      o.last = { x: cam.x, z: cam.z };
-      const rN = OUTER_NEAR + 60, rF = o.edgeR + 100;
-      const c0x = Math.floor((cam.x - rF) / OUTER_CELL), c1x = Math.floor((cam.x + rF) / OUTER_CELL);
-      const c0z = Math.floor((cam.z - rF) / OUTER_CELL), c1z = Math.floor((cam.z + rF) / OUTER_CELL);
+      // the near trees every 40 m; the far cards every OUTER_FAR_STEP (#437: walking ~3 km of cells
+      // and sending the whole buffers took 3-5 ms, more than once a second at speed): their set
+      // reaches OUTER_FAR_STEP further in and out, so nothing goes missing between refills (the
+      // shader cuts them inside OUTER_NEAR as the camera moves)
+      const o = this.outer, moved = (p) => !p || Math.hypot(cam.x - p.x, cam.z - p.z) >= 40;
+      const doNear = moved(o.last), doFar = !o.lastFar || Math.hypot(cam.x - o.lastFar.x, cam.z - o.lastFar.z) >= OUTER_FAR_STEP;
+      if (!doNear && !doFar) return;
+      if (doNear) o.last = { x: cam.x, z: cam.z };
+      if (doFar) o.lastFar = { x: cam.x, z: cam.z };
+      const reach = doFar ? o.edgeR + 100 + OUTER_FAR_STEP : OUTER_NEAR + 60;
+      // (squared: the loop compares squared distances)
+      const rN = (OUTER_NEAR + 60) ** 2, fIn = Math.max(0, OUTER_NEAR - 60 - OUTER_FAR_STEP) ** 2, rF = (o.edgeR + 100 + OUTER_FAR_STEP) ** 2;
+      const c0x = Math.floor((cam.x - reach) / OUTER_CELL), c1x = Math.floor((cam.x + reach) / OUTER_CELL);
+      const c0z = Math.floor((cam.z - reach) / OUTER_CELL), c1z = Math.floor((cam.z + reach) / OUTER_CELL);
+      // (only what was written goes to the GPU)
+      const send = (im, n) => {
+        for (const [a, k] of [[im.instanceMatrix, 16], [im.instanceColor, 3]]) {
+          a.clearUpdateRanges(); a.addUpdateRange(0, Math.max(1, n) * k); a.needsUpdate = true;
+        }
+      };
       for (const t of o.types) {
         const nm = t.near.instanceMatrix.array, nc = t.near.instanceColor.array, fm = t.far.instanceMatrix.array, fc = t.far.instanceColor.array;
         const capN = t.near.instanceMatrix.count, capF = t.far.instanceMatrix.count;
         let nn = 0, nf = 0;
         for (let cz = c0z; cz <= c1z; cz++) for (let cx = c0x; cx <= c1x; cx++) {
-          const ids = t.cells.get(cx + ',' + cz);
+          const ids = t.cells.get(outerCell(cx, cz));
           if (!ids) continue;
           for (const i of ids) {
-            const d = Math.hypot(t.M[i * 16 + 12] - cam.x, t.M[i * 16 + 14] - cam.z);
-            if (d < rN && nn < capN) { nm.set(t.M.subarray(i * 16, i * 16 + 16), nn * 16); nc.set(t.C.subarray(i * 3, i * 3 + 3), nn * 3); nn++; }
-            if (d > OUTER_NEAR - 60 && d < rF && nf < capF) { fm.set(t.M.subarray(i * 16, i * 16 + 16), nf * 16); fc.set(t.C.subarray(i * 3, i * 3 + 3), nf * 3); nf++; }
+            const dx = t.M[i * 16 + 12] - cam.x, dz = t.M[i * 16 + 14] - cam.z, d = dx * dx + dz * dz; // (squared)
+            if (doNear && d < rN && nn < capN) { nm.set(t.M.subarray(i * 16, i * 16 + 16), nn * 16); nc.set(t.C.subarray(i * 3, i * 3 + 3), nn * 3); nn++; }
+            if (doFar && d > fIn && d < rF && nf < capF) { fm.set(t.M.subarray(i * 16, i * 16 + 16), nf * 16); fc.set(t.C.subarray(i * 3, i * 3 + 3), nf * 3); nf++; }
           }
         }
-        t.near.count = nn; t.far.count = nf;
-        t.near.instanceMatrix.needsUpdate = t.near.instanceColor.needsUpdate = true;
-        t.far.instanceMatrix.needsUpdate = t.far.instanceColor.needsUpdate = true;
+        if (doNear) { t.near.count = nn; send(t.near, nn); }
+        if (doFar) { t.far.count = nf; send(t.far, nf); }
       }
     }
 
@@ -1498,15 +1557,7 @@
       let maxH = -Infinity;
       for (let k = 0; k < T.H.length; k++) if (T.H[k] > maxH) maxH = T.H[k];
       const data = new Uint8Array(M * M);
-      // (bilinear on the grid inside the map: the shade needs no more, and heightAt's smooth
-      // 16-point surface cost the bake most of its time; past the grid, the far ground)
-      const H = T.H, n = T.n, segs = T.segs, inv = 1 / T.step, half = T.half;
-      const ground = (x, z) => {
-        const fx = (x + half) * inv, fz = (z + half) * inv, i = Math.floor(fx), j = Math.floor(fz);
-        if (i < 0 || j < 0 || i >= segs || j >= segs) return T.heightAt(x, z);
-        const u = fx - i, v = fz - j, k = j * n + i;
-        return (H[k] * (1 - u) + H[k + 1] * u) * (1 - v) + (H[k + n] * (1 - u) + H[k + n + 1] * u) * v;
-      };
+      const ground = gridGround(T);
       yield* sunMaskSteps(ground, T.half, M, this.lightDir, maxH + 1, data);
       const tex = new THREE.DataTexture(data, M, M, THREE.RedFormat, THREE.UnsignedByteType);
       tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false; tex.unpackAlignment = 1; tex.needsUpdate = true;
@@ -1653,7 +1704,7 @@
     /** Rain: streaks in a box that travels with the camera, moved on the GPU (no per-frame work but
      *  one uniform); the count scales with the quality setting. */
     _setupRain(k) {
-      const n = Math.round({ low: 900, medium: 2200, high: 4500 }[this.quality] * k);
+      const n = Math.round(qualityOf(this.quality).rain * k); // (ultra: high's, as for everything it doesn't set)
       const rnd = mulberry32(4242), base = new Float32Array(n * 6), end = new Float32Array(n * 2);
       for (let i = 0; i < n; i++) {
         const x = rnd(), y = rnd(), z = rnd();
@@ -1945,9 +1996,7 @@
             float lit = 1.0;
             #ifdef USE_FOG
             // none in the hills' or the clouds' shadow
-            lit = qCloudShade(vW);
-            if (qSunGrid.w > 0.5) { vec2 qSU = (vW.xz - qSunGrid.xy) * qSunGrid.z;
-              if (qSU.x > 0.0 && qSU.x < 1.0 && qSU.y > 0.0 && qSU.y < 1.0) lit = min(lit, texture2D(qSunMask, qSU).r); }
+            lit = qFarShade(vW);
             #endif
             col += sunColor * spec * mix(6.0, 1.2, gl) * lit;
             float alpha = mix(0.78, 0.97, fres);
@@ -1993,14 +2042,7 @@
       };
       const sky = tex(half(sl.data), sl.w, sl.h, THREE.RGBAFormat);
       sky.wrapS = THREE.RepeatWrapping;
-      // the ground: bilinear on the grid (as the sun's mask), past it the far ground
-      const T = t, H = T.H, n = T.n, segs = T.segs, inv = 1 / T.step, hm = T.half;
-      const ground = (x, z) => {
-        const fx = (x + hm) * inv, fz = (z + hm) * inv, i = Math.floor(fx), j = Math.floor(fz);
-        if (!H || i < 0 || j < 0 || i >= segs || j >= segs) return T.heightAt(x, z);
-        const u = fx - i, v = fz - j, k = j * n + i;
-        return (H[k] * (1 - u) + H[k + 1] * u) * (1 - v) + (H[k + n] * (1 - u) + H[k + n + 1] * u) * v;
-      };
+      const T = t, ground = gridGround(t), hm = t.half;
       const h0 = t.water > -500 ? t.water : ground(0, 0);
       // the skyline from the middle at the water's height: per bearing its steepest rise (tan) and
       // how far that is (km), and the land's colour there, averaged
@@ -2177,11 +2219,7 @@
       mat.onBeforeCompile = (sh) => {
         sh.uniforms.qSway = this._treeSway;
         sh.uniforms.qWash = this._treeWash;
-        // the clouds' shadows on the trees too (they take no shadow map: as the ground with shadows on)
-        sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-          #if defined( USE_FOG ) && defined( USE_SHADOWMAP )
-          { float qCS = qCloudShade(vFogWorld); reflectedLight.directDiffuse *= qCS; reflectedLight.directSpecular *= qCS; }
-          #endif`);
+        // (the mountains' and clouds' shadows: in lights_fragment_end itself, patchFog)
         sh.vertexShader = sh.vertexShader
           .replace('#include <common>', '#include <common>\nuniform vec4 qSway, qWash;')
           .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -2194,7 +2232,8 @@
               transformed.z += (sin(qSway.x * 1.07 + qPh * 1.7) * qW + qSway.z * 0.006) * qB;
               // the props' downwash (#423): the leaves and twigs under the drone, out to a few
               // metres and down to ~9 m below it, flutter and lean away from it
-              if (qWash.w > 0.0) {
+              // (only trees within reach of the props: the rest skip the matrix work, #437)
+              if (qWash.w > 0.0 && distance((modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xz, qWash.xz) < 14.0) {
                 vec3 qD = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz - qWash.xyz;
                 float qH = length(qD.xz), qBelow = -qD.y;
                 float qWs = qWash.w * smoothstep(-0.5, 0.5, qBelow) * (1.0 - smoothstep(1.0, 4.0 + qBelow * 0.3, qH))
@@ -2203,8 +2242,9 @@
                   vec2 qDir = qH > 1e-3 ? qD.xz / qH : vec2(0.0);
                   float qFl = 0.7 + 0.3 * sin(qSway.x * 23.0 + qPh * 7.0 + position.y * 3.0);
                   vec3 qOff = vec3(qDir.x, -0.3, qDir.y) * qWs * qFl * 0.35 * min(position.y * 0.25, 1.0);
-                  // (into the tree's own frame: its matrix is a turn and a scale)
-                  transformed += transpose(mat3(instanceMatrix)) * qOff / dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz);
+                  // (into the tree's own frame: its matrix is a turn and a scale, the height scaled apart)
+                  transformed += transpose(mat3(instanceMatrix)) * qOff
+                    / vec3(dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz), dot(instanceMatrix[1].xyz, instanceMatrix[1].xyz), dot(instanceMatrix[2].xyz, instanceMatrix[2].xyz));
                 }
               }
             }
@@ -2251,10 +2291,8 @@
         const im = new THREE.InstancedMesh(geos[type], mat, arr.length);
         let cx = 0, cz = 0;
         arr.forEach((t, i) => {
-          q.setFromAxisAngle(up, t.rot); s.set(t.s, t.s * (0.85 + t.c * 0.3), t.s); p.set(t.x, t.y, t.z);
-          m.compose(p, q, s); im.setMatrixAt(i, m);
-          col.setRGB(0.8 + t.c * 0.35, 0.85 + ((t.c * 7.3) % 1) * 0.3, 0.8 + ((t.c * 3.1) % 1) * 0.2);
-          im.setColorAt(i, col);
+          treeInstance(t, m, col);
+          im.setMatrixAt(i, m); im.setColorAt(i, col);
           cx += t.x; cz += t.z;
         });
         im.castShadow = type !== 'shrub';

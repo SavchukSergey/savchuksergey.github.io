@@ -84,6 +84,7 @@
     renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.autoClear = false;
+    renderer.info.autoReset = false; // (reset once a frame: the frame's counts, post chain and all)
     document.body.appendChild(renderer.domElement);
     // the device can take the GPU away (memory pressure, a driver reset): freeze the flight rather
     // than fly on blind, and carry on if the context comes back (three.js restores its resources)
@@ -350,7 +351,8 @@
     const r = state.replay, d = state.drone, s = r.track.sample(t, r.s);
     d.pos.copy(s.pos); d.q.copy(s.q); d.vel.copy(s.vel); d.w.copy(s.w);
     for (let i = 0; i < 4; i++) d.motor[i] = s.mot[i];
-    d.agl = d.pos.y - state.world.terrain.heightAt(d.pos.x, d.pos.z);
+    const T = state.world.terrain;
+    d.agl = d.pos.y - Math.max(T.heightAt(d.pos.x, d.pos.z), T.waterAt ? T.waterAt(d.pos.x, d.pos.z) : -Infinity); // (as live: above the water)
     // the recorded state (on a deck or a roof too, RTH, failsafe); an older recording: the pose
     if (!window.QReplay.applyFlags(d, s.flags)) {
       d.onGround = d.agl < 0.12 && Math.abs(d.vel.y) < 0.3;
@@ -611,7 +613,10 @@
         // the farthest trees as impostors (drawn once here; the cones stay if it fails)
         try { world.bakeImpostors(renderer); } catch (e) { console.error(e); }
         let tc = performance.now();
-        renderer.compile(scene, camera);
+        // into what the frames draw into: the post chain's target on ultra (no tone mapping, linear
+        // output: other programs than the screen's, which the first frame would compile again)
+        if (post) renderer.setRenderTarget(post.scene);
+        try { renderer.compile(scene, camera); } finally { if (post) renderer.setRenderTarget(null); }
         const tCompile = performance.now() - tc;
         // minimap: rendered while the loading screen is still up, so it doesn't stall the first
         // flying frames (it used to be drawn right after 'loaded')
@@ -1071,6 +1076,7 @@ load ms  ${perf.load}` : '');
     overlayMat.uniforms.time.value = now / 1000;
 
     const tR0 = performance.now();
+    renderer.info.reset(); // (the frame's counts: the post chain renders a dozen times; autoReset is off)
     renderer.clear();
     if (post) post.render(state.scene, camera, dt);
     else renderer.render(state.scene, camera);

@@ -62,6 +62,8 @@
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, postH, 6), new THREE.MeshStandardMaterial({ color: 0x555555 }));
         post.position.set(center.x, groundY + postH / 2, center.z);
         world.scene.add(post);
+        // (solid: it was drawn but flown through, #439)
+        this.post = { x: center.x, z: center.z, y0: groundY, y1: center.y - R, r: 0.05 };
       }
       world.custom.push(this);
       this.setState('idle');
@@ -73,13 +75,34 @@
       this.mat.emissiveIntensity = s === 'next' ? 1.2 : 0.35;
       this.mat.transparent = s === 'done'; this.mat.opacity = s === 'done' ? 0.45 : 1;
     }
+    /** A hit on the axis, [a] along it from the centre (a ring smaller than the drone). */
+    _axisHit(a, r) {
+      const h = this._hit || (this._hit = { kind: 'gate', nx: 0, ny: 0, nz: 0, depth: 0 });
+      const s = a < 0 ? -1 : 1;
+      h.nx = this.n.x * s; h.ny = this.n.y * s; h.nz = this.n.z * s;
+      h.depth = this.tube + r - Math.hypot(a, this.R);
+      return h;
+    }
     side(p) { return (p.x - this.c.x) * this.n.x + (p.y - this.c.y) * this.n.y + (p.z - this.c.z) * this.n.z; }
     collide(p, r) {
+      const po = this.post;
+      if (po && p.y > po.y0 - r && p.y < po.y1 + r) {
+        // the post: a vertical rod from the ground to the ring's bottom, pushed out sideways
+        const dx = p.x - po.x, dz = p.z - po.z, d = Math.hypot(dx, dz);
+        if (d < po.r + r) {
+          const h = this._hit || (this._hit = { kind: 'gate', nx: 0, ny: 0, nz: 0, depth: 0 });
+          if (d > 1e-9) { h.nx = dx / d; h.nz = dz / d; } else { h.nx = this.n.x; h.nz = this.n.z; }
+          h.ny = 0; h.depth = po.r + r - d;
+          return h;
+        }
+      }
       const lx = p.x - this.c.x, ly = p.y - this.c.y, lz = p.z - this.c.z;
       if (lx * lx + ly * ly + lz * lz > (this.R + 1) * (this.R + 1)) return null;
       const a = lx * this.n.x + ly * this.n.y + lz * this.n.z;
       const ix = lx - a * this.n.x, iy = ly - a * this.n.y, iz = lz - a * this.n.z;
-      const rho = Math.hypot(ix, iy, iz) || 1e-6;
+      const rho = Math.hypot(ix, iy, iz);
+      // (on the axis: every point of the circle is as far, sqrt(a^2 + R^2); it was taken as the centre)
+      if (rho < 1e-9) return Math.hypot(a, this.R) >= this.tube + r ? null : this._axisHit(a, r);
       const cx = ix / rho * this.R, cy = iy / rho * this.R, cz = iz / rho * this.R;
       const dx = lx - cx, dy = ly - cy, dz = lz - cz;
       const d = Math.hypot(dx, dy, dz);
@@ -1451,5 +1474,5 @@
     }
   }
 
-  window.QLessons = { createLesson, Lesson, Beacon, Hunt, Rings, Boat, TrickDetector, TrickPractice, trickMissText, Cine, COURSES, LOS_BACK, PAD_R, pilotXZ, glowMat, settledAt, bearing, angleDiff };
+  window.QLessons = { createLesson, Lesson, Beacon, Hunt, Rings, Ring, Boat, TrickDetector, TrickPractice, trickMissText, Cine, COURSES, LOS_BACK, PAD_R, pilotXZ, glowMat, settledAt, bearing, angleDiff };
 })();
