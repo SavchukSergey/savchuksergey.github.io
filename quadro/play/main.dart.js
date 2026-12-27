@@ -111214,7 +111214,7 @@ r=s.d
 if(r!=null)r.src="about:blank"
 s.aP()},
 aEL(a){var s=$.uX
-a.src=s.r9("assets/sim/index.html")+"?v=c30a10d9&lang="+$.c().a
+a.src=s.r9("assets/sim/index.html")+"?v=2b0effa7&lang="+$.c().a
 a.style.border="none"
 a.style.width="100%"
 a.style.height="100%"

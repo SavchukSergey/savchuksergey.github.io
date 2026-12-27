@@ -406,6 +406,39 @@
     }
   }
 
+  /** The photographed sky (#448) for a time of day and weather: skies/<id>.js (tools/
+   *  build-sky-photos.py), or null where the sky stays drawn (fog, rain, a storm; an overcast
+   *  evening: the photo is a grey day's). */
+  function photoSkyId(time, weather) {
+    const w = weather || 'clear', t = time && Object.prototype.hasOwnProperty.call(TIMES, time) ? time : 'noon';
+    if (w === 'clear') return t;
+    if (w === 'overcast' && (t === 'morning' || t === 'noon')) return 'overcast';
+    return null;
+  }
+  const photoSkyCache = {};
+  /** The sky photo [id] as { tex, meta } (meta: the file's numbers, its picture's data: URL
+   *  dropped); rejects when it can't be had (the sky is then drawn). */
+  function photoSky(id) {
+    if (photoSkyCache[id]) return photoSkyCache[id];
+    return (photoSkyCache[id] = (async () => {
+      window.QSkyPhotos = window.QSkyPhotos || {};
+      if (!window.QSkyPhotos[id]) await loadScript('skies/' + id + '.js');
+      const meta = Object.assign({}, window.QSkyPhotos[id]);
+      delete window.QSkyPhotos[id];
+      const img = new Image();
+      img.src = meta.src; delete meta.src;
+      await img.decode();
+      const tex = new THREE.Texture(img);
+      // (no mipmaps: a 2048 px wide panorama is magnified on any screen, and the seam where the
+      // bearing wraps would pick a tiny one)
+      tex.colorSpace = THREE.NoColorSpace; tex.generateMipmaps = false;
+      tex.minFilter = tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+      return { tex, meta };
+    })().catch((e) => { delete photoSkyCache[id]; throw e; }));
+  }
+
   const groundTexCache = {};
   /** The photo textures at [size] (px), as two texture arrays (colour detail, normals), loading
    *  ground-tex.js first (6 MB: only when a quality uses it). Resolves to null when they can't be
@@ -1538,9 +1571,22 @@
     }
 
     *_landSteps() {
+      yield* this._photoSkySteps();
       this._setupAtmosphere();
       yield* this._sunShadowSteps();
       yield* this._setupTerrain();
+    }
+
+    /** The sky photo for this flight (photoSkyId; not on low quality, nor in a build at once or
+     *  without images: tests): the load waits for it, as for the ground's photos. */
+    *_photoSkySteps() {
+      this.photoSky = null;
+      const id = photoSkyId(this.opts.time, this.opts.weather);
+      if (!id || qualityOf(this.quality).lowShader || this._sync || typeof Image !== 'function' || typeof document === 'undefined') return;
+      let got;
+      const p = photoSky(id).then((v) => { got = { v }; }, (e) => { console.warn('sky photo:', e && e.message); got = { v: null }; });
+      while (!got) yield p;
+      this.photoSky = got.v;
     }
 
     /** The land's own shadows for this flight's sun (#420: SUN_MASK), with the shadow map (not on
@@ -1596,6 +1642,16 @@
       a.haze = w.haze || 0;
       if (w.haze) a.fog.lerp(a.horizon, 0.5);
       a.cloudLight *= w.dark || 1;
+      // a photographed sky (#448): the horizon, the fog and the zenith take its colours, each as
+      // bright as they were (the light, set by hand per time and weather, stays); the photo is
+      // drawn as bright as the horizon (its horizon's median is 1)
+      if (this.photoSky) {
+        const P = this.photoSky.meta, lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        const hue = (c, rgb) => { const t = new THREE.Color(rgb[0], rgb[1], rgb[2]); c.copy(t.multiplyScalar(lum(c) / Math.max(1e-6, lum(t)))); };
+        a.photoScale = lum(a.horizon);
+        hue(a.horizon, P.horizon); hue(a.fog, P.horizon);
+        a.top.setRGB(P.zenith[0], P.zenith[1], P.zenith[2]).multiplyScalar(a.photoScale);
+      }
       return a;
     }
 
@@ -1645,20 +1701,44 @@
           fogc: { value: a.fog },
           sunDir: { value: this.sunDir }, sunColor: { value: a.sunColor },
           cover: { value: a.cover }, time: { value: 0 }, haze: { value: a.haze }, cloudLight: { value: a.cloudLight }, tNoise: { value: noiseTexture() },
+          // the photo (#448): its texture; x: on, y: where its sun is across it (u), z: the sun's
+          // bearing here (rad), w: the lowest elevation it holds (rad); its log range and scale
+          tPhoto: { value: this.photoSky ? this.photoSky.tex : null },
+          photo: { value: new THREE.Vector4(this.photoSky ? 1 : 0, this.photoSky ? this.photoSky.meta.sunU : 0, Math.atan2(this.sunDir.x, this.sunDir.z), (this.photoSky ? this.photoSky.meta.low : -6) * DEG) },
+          photoLog: { value: new THREE.Vector3(this.photoSky ? Math.log(this.photoSky.meta.min) : 0, this.photoSky ? Math.log(this.photoSky.meta.max / this.photoSky.meta.min) : 1, a.photoScale || 1) },
         },
         // on the far plane (just inside it: exactly on it, some GPUs clip it), behind everything
         vertexShader: `varying vec3 vDir; void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = vec4(p.xy, p.w * 0.999999, p.w); }`,
         fragmentShader: `
           uniform vec3 top, horizon, fogc, sunDir, sunColor; uniform float cover, time, haze, cloudLight; varying vec3 vDir;
+          uniform sampler2D tPhoto; uniform vec4 photo; uniform vec3 photoLog;
           ${NOISE_TEX_GLSL}
           float qfbmT(vec2 p){ vec4 a = qtnoise4(p), b = qtnoise4(p * 2.03 + vec2(17.0, 9.0)), c = qtnoise4(p * 4.12 + vec2(51.5, 27.3)), e = qtnoise4(p * 8.37 + vec2(121.0, 64.0)), f = qtnoise4(p * 16.99 + vec2(262.0, 139.0));
             return 0.5 * a.r + 0.25 * b.g + 0.125 * c.b + 0.0625 * e.a + 0.03125 * f.r; }
           void main(){
             vec3 d = normalize(vDir);
-            float h = clamp(d.y, 0.0, 1.0);
-            vec3 col = mix(horizon, top, pow(h, 0.45));
-            col = mix(col, fogc, (1.0 - smoothstep(-0.02, 0.12, d.y)));
             float s = max(dot(d, sunDir), 0.0);
+            vec3 col;
+            if (photo.x > 0.5) {
+              // the photo turned so its sun stands behind this sun (a panorama runs clockwise; the
+              // bearing here, atan(x, z), the other way), log-decoded, a half step of dither
+              float u = photo.y - (atan(d.x, d.z) - photo.z) / 6.2831853;
+              float v = (asin(clamp(d.y, -1.0, 1.0)) - photo.w) / (1.5707963 - photo.w);
+              vec3 t = texture2D(tPhoto, vec2(u, clamp(v, 0.0, 1.0))).rgb;
+              t += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+              col = exp(photoLog.x + t * photoLog.y) * photoLog.z;
+              // below the horizon the land's haze; the sun's disc (its glow is the photo's)
+              col = mix(col, fogc, 1.0 - smoothstep(-0.02, 0.03, d.y));
+              col += sunColor * pow(s, 900.0) * 30.0 * smoothstep(-0.05, 0.02, sunDir.y + 0.04);
+              col = mix(col, fogc, haze);
+              gl_FragColor = vec4(col, 1.0);
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+              return;
+            }
+            float h = clamp(d.y, 0.0, 1.0);
+            col = mix(horizon, top, pow(h, 0.45));
+            col = mix(col, fogc, (1.0 - smoothstep(-0.02, 0.12, d.y)));
             vec2 uv = d.xz / (d.y + 0.12) * 1.3 + vec2(time * 0.004, time * 0.0015);
             float n = qfbmT(uv * 1.6);
             float c = smoothstep(1.0 - cover - 0.05, 1.0 - cover + 0.35, n) * smoothstep(0.0, 0.2, d.y);
@@ -2679,5 +2759,5 @@
     addCollider(min, max, kind) { this.colliders.push({ min, max, kind }); }
   }
 
-  window.QWorld = { outerNearMaterial, OUTER_NEAR, impostorMaterial, IMP_AZ, IMP_EL, GrassCover, SUN_MASK, sunMaskSteps, skyLight, riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS, detailData, GROUND_TYPES, GROUND_REFS, groundRefs };
+  window.QWorld = { photoSkyId, outerNearMaterial, OUTER_NEAR, impostorMaterial, IMP_AZ, IMP_EL, GrassCover, SUN_MASK, sunMaskSteps, skyLight, riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS, detailData, GROUND_TYPES, GROUND_REFS, groundRefs };
 })();
