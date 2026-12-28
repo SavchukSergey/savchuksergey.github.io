@@ -132,16 +132,17 @@
 
   /** The post chain for [renderer] (three.js). render() draws the scene through it to the screen
    *  (or the renderer's present target); setSize() follows the drawing buffer. [opts.bloom]:
-   *  false - no bloom nor lens ghosts (their passes skipped; #454). */
+   *  false - no bloom nor lens ghosts (their passes skipped; #454). [opts.samples]: the scene
+   *  target's multisampling (default 4; main.js: none on a tile-based GPU, #492). */
   function create(THREE, renderer, opts) {
-    const bloomOn = !opts || opts.bloom !== false;
+    const bloomOn = !opts || opts.bloom !== false, samples = opts && opts.samples != null ? opts.samples : 4;
     // drawing into half floats needs an extension even on WebGL2; without it the frames would be
     // black, so no chain at all (main.js draws straight to the screen then)
     const ext = renderer.extensions;
     if (!(ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float'))) throw new Error('post: no float render targets');
     const half = { type: THREE.HalfFloatType, depthBuffer: false };
     // (its depth kept for the sun shafts' sky mask)
-    const scene = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(4, 4) });
+    const scene = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples, depthTexture: new THREE.DepthTexture(4, 4) });
     const lum = new THREE.WebGLRenderTarget(64, 64, Object.assign({ generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }, half));
     const exp = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, Object.assign({ minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }, half)));
     const down = [], up = [];

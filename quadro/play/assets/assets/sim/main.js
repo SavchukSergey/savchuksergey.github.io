@@ -86,9 +86,15 @@
     return v === 'on' ? true : v === 'off' ? false : auto;
   }
 
+  /** A drawn-into target's multisampling ([want]: it would be, as the screen is): none on a
+   *  tile-based GPU (tiledGpu). There a multisampled target is resolved through memory, not on the
+   *  chip as the screen is: on a Mali-G57 tablet the FPV feed's (2x or 4x alike) cost 46 ms of a
+   *  109 ms frame, its pass 13 ms (#492). (The feed's resampling softens the edges a little.) */
+  function offscreenSamples(tiled, want) { return want && !tiled ? 4 : 0; }
+
   function makeRenderer(q) {
     // (high on a mobile GPU: everything else of high, the plain depth of medium)
-    const Q = window.QTerrain.qualityOf(q), logDepth = Q.logDepth && !tiledGpu();
+    const Q = window.QTerrain.qualityOf(q), tiled = tiledGpu(), logDepth = Q.logDepth && !tiled;
     state.logDepth = logDepth;
     // the screen multisampled only when the scene is drawn straight onto it: through the post chain
     // or the FPV feed, their own targets are (the screen then shows one full-screen pass, #468)
@@ -131,7 +137,7 @@
     post = null;
     state.shaftsOn = shafts;
     if (wantPost) {
-      try { post = window.QPost.create(THREE, renderer, { bloom }); } catch (e) { console.error(e); post = null; }
+      try { post = window.QPost.create(THREE, renderer, { bloom, samples: offscreenSamples(tiled, true) }); } catch (e) { console.error(e); post = null; }
     }
     state.post = post; // (window.__sim.post: its exposure for a look)
     // the FPV feed's pass (feed.js, #447): not on low; the post chain's scene target is multisampled
@@ -139,7 +145,7 @@
     feed = null;
     if (Q.feedTaps > 0 && window.QFeed) {
       // (the post chain failed to be made: the feed's target multisampled instead)
-      try { feed = window.QFeed.create(THREE, renderer, { taps: Q.feedTaps, samples: !post && Q.antialias ? 4 : 0 }); } catch (e) { console.error(e); feed = null; }
+      try { feed = window.QFeed.create(THREE, renderer, { taps: Q.feedTaps, samples: offscreenSamples(tiled, !post && Q.antialias) }); } catch (e) { console.error(e); feed = null; }
     }
     state.feed = feed;
     camera.near = 0.05;

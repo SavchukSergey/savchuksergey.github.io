@@ -111651,7 +111651,7 @@ r=s.d
 if(r!=null)r.src="about:blank"
 s.aQ()},
 aFc(a){var s=$.v2
-a.src=s.rb("assets/sim/index.html")+"?v=aacf728b&lang="+$.c().a
+a.src=s.rb("assets/sim/index.html")+"?v=42a42b7c&lang="+$.c().a
 a.style.border="none"
 a.style.width="100%"
 a.style.height="100%"
