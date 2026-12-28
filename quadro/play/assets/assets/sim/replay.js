@@ -147,14 +147,17 @@
     return true;
   }
 
-  /** Spins the props of a model built by QDrone.buildDroneModel for the given motor speeds. */
-  function animateProps(model, motors) {
+  /** Spins the props of a model built by QDrone.buildDroneModel for the given motor speeds, by
+   *  [dt] s (0: a still picture; it was a step a frame, so at 120 Hz they spun twice as fast and
+   *  paused they jumped at each redraw, #490). */
+  const PROP_SPIN = 180; // rad/s of the drawn blades at full speed (they blur into the disc above 0.15)
+  function animateProps(model, motors, dt) {
     const props = model.userData.props;
     for (let i = 0; i < 4; i++) {
       const r = motors[i], pr = props[i];
       pr.blade.visible = r < 0.15;
       pr.disc.visible = r >= 0.08;
-      pr.blade.rotation.y += pr.dir * r * 3;
+      pr.blade.rotation.y += pr.dir * r * PROP_SPIN * dt;
       pr.disc.material.opacity = 0.18 + 0.2 * Math.min(1, r * 2);
     }
     if (window.QDrone.levelGimbal) window.QDrone.levelGimbal(model);
@@ -186,7 +189,8 @@
     update(t) {
       const s = this.track.sample(t, this.s);
       this.model.position.copy(s.pos); this.model.quaternion.copy(s.q);
-      animateProps(this.model, t > this.track.duration ? [0, 0, 0, 0] : s.mot);
+      const dt = Math.max(0, Math.min(0.1, t - (this.lastT ?? t))); this.lastT = t;
+      animateProps(this.model, t > this.track.duration ? [0, 0, 0, 0] : s.mot, dt);
     }
 
     dispose(scene) {

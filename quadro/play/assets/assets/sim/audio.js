@@ -12,7 +12,7 @@
     }
 
     start() {
-      if (this.started || !this.enabled) return;
+      if (this.started || !this.enabled || this.disposed) return; // (disposed: for good, #483)
       const AC = this._ctor();
       if (!AC) return;
       try { this.ctx = new AC(); } catch (e) { return; }
@@ -44,8 +44,11 @@
     }
 
     setEnabled(on) {
+      if (this.disposed) return;
       this.enabled = on;
-      if (this.ctx) { if (on) this.ctx.resume(); else this.ctx.suspend(); }
+      // (on while silenced - paused, hidden, a replay waiting: left to wake(), else the context ran
+      // on, silent, until the loop came back, #483; a refused resume is no error)
+      if (this.ctx) { if (!on) this.ctx.suspend().catch(() => { }); else if (!this.quiet) this.ctx.resume().catch(() => { }); }
     }
 
     update(drone, listenerDist, airspeed, isFpv) {
@@ -80,6 +83,7 @@
      *  so it must be closed explicitly: unloading this iframe does not stop it. */
     dispose() {
       this.enabled = false;
+      this.disposed = true;
       const ctx = this.ctx;
       this.ctx = null; this.started = false;
       if (!ctx) return;

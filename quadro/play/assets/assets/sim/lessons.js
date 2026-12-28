@@ -49,7 +49,9 @@
   class Ring {
     constructor(world, center, normal, R) {
       this.c = center.clone(); this.n = normal.clone().normalize(); this.R = R; this.tube = 0.14;
-      this.mat = new THREE.MeshStandardMaterial({ color: 0xff8a20, emissive: 0xff6a00, emissiveIntensity: 0.6, roughness: 0.4 });
+      // (transparent from the start, opaque by its opacity: flipping .transparent later kept the
+      // program compiled opaque (alpha forced to 1) - a passed ring never went see-through, #482)
+      this.mat = new THREE.MeshStandardMaterial({ color: 0xff8a20, emissive: 0xff6a00, emissiveIntensity: 0.6, roughness: 0.4, transparent: true });
       this.mesh = new THREE.Mesh(new THREE.TorusGeometry(R, this.tube, 10, 48), this.mat);
       this.mesh.position.copy(center);
       this.mesh.lookAt(center.clone().add(this.n));
@@ -73,7 +75,8 @@
       const c = s === 'next' ? 0x30ff70 : s === 'done' ? 0x4070ff : 0xff8a20;
       this.mat.color.setHex(c); this.mat.emissive.setHex(c);
       this.mat.emissiveIntensity = s === 'next' ? 1.2 : 0.35;
-      this.mat.transparent = s === 'done'; this.mat.opacity = s === 'done' ? 0.45 : 1;
+      this.mat.opacity = s === 'done' ? 0.45 : 1;
+      this.mat.depthWrite = s !== 'done'; // (a passed ring doesn't hide the next one behind it)
     }
     /** A hit on the axis, [a] along it from the centre (a ring smaller than the drone). */
     _axisHit(a, r) {

@@ -68,7 +68,7 @@
       cda: [0.00492, 0.02, 0.00492], rotorDrag: 0.0041,
       cells: 2, capacity: 2.59, imax: 16.1, rint: 0.03, iidle: 0.3,
       rateP: [9, 9, 9], rateI: [18, 15, 18], maxAngle: 35,
-      angleP: 6, crashSpeed: 5, camTilt: 0, gimbal: true, vision: true, fovDiag: 82, yawMax: 150, // 249 g: survives a 1 m drop
+      angleP: 6, crashSpeed: 5, camTilt: 0, gimbal: true, attiHold: true, vision: true, fovDiag: 82, yawMax: 150, // 249 g: survives a 1 m drop
       gpsMaxSpeed: 12, gpsClimbRate: 5, gpsDescentRate: 5, radioRange: 10000,
       color: 0x9aa0a8,
     },
@@ -79,7 +79,7 @@
       cda: [0.00732, 0.025, 0.00732], rotorDrag: 0.00854,
       cells: 4, capacity: 4.241, imax: 17.4, rint: 0.02, iidle: 0.4,
       rateP: [7.5, 7.5, 7.5], rateI: [15, 12, 15], maxAngle: 35,
-      angleP: 3.8, crashSpeed: 4.5, camTilt: 0, gimbal: true, vision: true, fovDiag: 82, yawMax: 150,
+      angleP: 3.8, crashSpeed: 4.5, camTilt: 0, gimbal: true, attiHold: true, vision: true, fovDiag: 82, yawMax: 150,
       gpsMaxSpeed: 12, gpsClimbRate: 6, gpsDescentRate: 6, radioRange: 10000,
       color: 0x8c949c,
     },
@@ -90,7 +90,7 @@
       cda: [0.01024, 0.03, 0.01024], rotorDrag: 0.01152,
       cells: 4, capacity: 5.0, imax: 20.5, rint: 0.018, iidle: 0.5,
       rateP: [10, 9, 10], rateI: [20, 15, 20], maxAngle: 35,
-      angleP: 5, crashSpeed: 4.5, camTilt: 0, gimbal: true, vision: true, fovDiag: 84, yawMax: 150,
+      angleP: 5, crashSpeed: 4.5, camTilt: 0, gimbal: true, attiHold: true, vision: true, fovDiag: 84, yawMax: 150,
       gpsMaxSpeed: 15, gpsClimbRate: 6, gpsDescentRate: 6, radioRange: 8000,
       color: 0x6e747b,
     },
@@ -102,7 +102,7 @@
       cda: [0.0324, 0.05, 0.02916], rotorDrag: 0.04795,
       cells: 6, capacity: 8.56, imax: 51.3, rint: 0.012, iidle: 1.0,
       rateP: [9, 7.5, 9], rateI: [18, 12, 18], maxAngle: 40, // Sport tilt, as the Inspire 2's S mode
-      angleP: 3.6, crashSpeed: 4, camTilt: 0, gimbal: true, vision: true, fovDiag: 84, yawMax: 120,
+      angleP: 3.6, crashSpeed: 4, camTilt: 0, gimbal: true, attiHold: true, vision: true, fovDiag: 84, yawMax: 120,
       gpsMaxSpeed: 14, gpsClimbRate: 8, gpsDescentRate: 8, radioRange: 8000,
       color: 0x4a4f56, gear: true,
     },
@@ -331,6 +331,12 @@
       if (this.failsafe) return; // no link: the switch on the remote doesn't reach the drone
       if (this.rth && mode !== 'beginner') this.cancelRth();
       this.mode = mode;
+      this._resetControl();
+    }
+
+    /** Drops the controller's state (integrators, holds): the next branch starts from the current
+     *  situation. Also when a failsafe or a forced landing takes over from a manual mode (#485). */
+    _resetControl() {
       this.iTerm.set(0, 0, 0); this.yawOut = 0; this.velI.set(0, 0, 0); this.altI = 0; if (this.ff) { this.ff.set(0, 0, 0); this.gustT.set(0, 0, 0); }
       this.holdActive = false; this.altHoldActive = false; this.headingHoldActive = false;
       // GPS ramp starts from the current motion, so entering GPS mode in flight has no jerk
@@ -420,8 +426,9 @@
       if (this.armed) { this.armed = false; return null; }
       const up = this._up.set(0, 1, 0).applyQuaternion(this.q);
       if (up.y < Math.cos(25 * DEG)) return tr('armTilted');
-      const thrOk = this.mode === 'beginner' ? input.throttle < 0.6 : input.throttle < 0.06;
-      if (!thrOk) return tr(this.mode === 'beginner' ? 'armThrCenter' : 'armThrLow');
+      const centred = this.mode === 'beginner' || this._attiHold(); // (the throttle sets the climb rate)
+      const thrOk = centred ? input.throttle < 0.6 : input.throttle < 0.06;
+      if (!thrOk) return tr(centred ? 'armThrCenter' : 'armThrLow');
       if (this.soc < 0.03) return tr('armBattery');
       // DJI firmware refuses a take-off it would have to cut short: below the forced-landing charge
       if (this.p.djiFirmware && this.soc < (this.p.forceLandSoc ?? TUNING.forceLandSoc)) return tr('armBattery');
@@ -444,6 +451,10 @@
     }
     /** A camera drone flown in Angle is in ATTI: no GPS positioning (it drifts with the wind). */
     _atti() { return this.p.gimbal === true && this.mode === 'angle'; }
+    /** A DJI camera drone's ATTI (attiHold): the barometer holds the height with the throttle
+     *  centred, the stick sets the climb rate. The Trainer's Angle stays manual throttle, which is
+     *  what its Angle lessons teach (#488). */
+    _attiHold() { return this.p.attiHold === true && this.mode === 'angle'; }
 
     /** Starts Return-to-Home; [failsafe]: the firmware's own on a lost link, in any flight mode. */
     startRth(failsafe = false) {
@@ -521,12 +532,21 @@
         if (this.onEvent) this.onEvent('forceland');
       }
       const mode = this.failsafe || (this.forceLand && this.mode !== 'beginner') ? 'failsafe' : this.mode;
+      // the GPS controller taking over from a manual branch (a link loss or a forced landing in
+      // Acro / Angle / Horizon): it starts from now, not from the command of the last mode switch -
+      // that sent DJI FPV sideways or away from home for seconds (#485)
+      // (a camera drone's Angle is DJI's ATTI: the GPS controller without the position feedback,
+      // so the barometer holds the height with the throttle centred, #488)
+      const atti = this._attiHold();
+      const manual = mode === 'acro' || (mode === 'angle' && !atti) || mode === 'horizon';
+      if (!manual && this._manual) this._resetControl();
+      this._manual = manual;
 
       if (mode === 'acro') {
         this.hdgT = null;
         wt.set(-bfRate(inp.pitch, rc, rm, ex), -yawRate, -bfRate(inp.roll, rc, rm, ex));
         thr = inp.throttle;
-      } else if (mode === 'angle' || mode === 'horizon') {
+      } else if ((mode === 'angle' && !atti) || mode === 'horizon') {
         const maxA = (cfg.maxAngle || p.maxAngle || 55) * DEG;
         // Heading hold: the target heading moves only with the yaw stick. With a plain body yaw
         // rate of zero, tilting about pitch and roll together and back turns the drone (the two
@@ -555,8 +575,8 @@
           if (kk > 0.5) this.hdgT = e.y; // flipping in Horizon: follow the drone instead of fighting it
         }
         thr = inp.throttle;
-        // ATTI (a camera drone in Angle): no position hold, but the barometer still keeps the
-        // climb and descent rates within the aircraft's limits
+        // the Trainer in Angle (manual throttle): its firmware still keeps the climb and descent
+        // rates within the aircraft's limits (the DJI camera drones' ATTI holds the height, below)
         if (this._atti() && !this.onGround) {
           const vf = this.voltage / this.vref, tilt = Math.max(0.5, up);
           const thrFor = (ay) => {
@@ -712,8 +732,12 @@
             ax *= k; az *= k;
           }
         }
-        const af = ax * fx + az * fz, ar = ax * rx + az * rz;
-        this._levelRates(landed ? 0 : -Math.atan(af / G), landed ? 0 : -Math.atan(ar / G), e.y, wt, 300);
+        // the attitude that points the thrust along (ar, G + ay, af): the collective below gives
+        // G + ay upwards, so the tilt is taken against that, not G (braking while descending
+        // over-braked by up to 1.8x); the roll, applied after the pitch (YXZ), against the thrust
+        // left in the pitch plane (atan(ar / G) over-tilted it ~10 % at 25 deg of pitch) (#486)
+        const af = ax * fx + az * fz, ar = ax * rx + az * rz, gv = Math.max(G + ay, 0.3 * G);
+        this._levelRates(landed ? 0 : -Math.atan(af / gv), landed ? 0 : -Math.atan(ar / Math.hypot(af, gv)), e.y, wt, 300);
         // heading hold (like a compass-stabilised camera drone): with the yaw stick centred, lock
         // the heading and steer back to it, so gusts and torque noise can't slowly turn the drone
         if (Math.abs(yawIn) < 0.03 && !this.onGround) {
@@ -934,7 +958,12 @@
       // (Taylor's frozen turbulence: the eddies go by at the speed through the mean wind; rotor air
       // in the lee is choppier still)
       const through = Math.hypot(this.vel.x - this.windBase.x, this.vel.y, this.vel.z - this.windBase.z);
-      this.gust.step(dt, sigma, clamp(TUNING.gustLength / Math.max(through, 1), 0.6, 6) * (1 - 0.6 * sh));
+      // the eddies grow with height (Dryden's low-altitude length, MIL-HDBK-1797: ~15 m at 2 m,
+      // ~70 m at 10 m, ~150 m at 30 m): at a camera drone's height the gusts were ~14x too quick;
+      // near the ground the tuned size stays (#487)
+      const hFt = Math.max(agl, 0.3) * 3.281, dryden = hFt / Math.pow(0.177 + 0.000823 * Math.min(hFt, 1000), 1.2) / 3.281;
+      const gustL = Math.max(TUNING.gustLength, dryden);
+      this.gust.step(dt, sigma, clamp(gustL / Math.max(through, 1), 0.6, 25) * (1 - 0.6 * sh));
       // the log profile is the mean wind's: the gusts keep their strength near the ground (in the
       // surface layer sigma_u hardly changes with height, so the air gets gustier relative to the
       // mean wind lower down, where trainees hover, #464); only vertical eddies are damped by the

@@ -9,6 +9,11 @@
 
   // ------------------------------------------------------------------ bridge
   const embedded = !!window.FlutterBridge || window.parent !== window;
+  /** The share of the way an exponential smoothing at rate [k] (1/s) moves in [dt]: the same
+   *  motion at any frame rate (dt * k ran 21 % fast at 30 fps and stopped smoothing at all
+   *  below 12 fps, #491). */
+  function ease(dt, k) { return 1 - Math.exp(-k * dt); }
+
   function send(obj) {
     const s = JSON.stringify(obj);
     if (window.FlutterBridge) window.FlutterBridge.postMessage(s);
@@ -106,6 +111,8 @@
       state.gfxLost = true;
       audio.silence();
       reportError(window.QI18n.t('gfxLost'));
+      // (said as an event too: the app's stall watchdog then expects the silence, #478)
+      send({ t: 'event', e: 'gfxLost', msg: '' });
     });
     renderer.domElement.addEventListener('webglcontextrestored', () => {
       state.gfxLost = false; state.last = performance.now(); state.dirty = true;
@@ -273,6 +280,9 @@
 
   function command(c, m) {
     if (c === 'dispose') { dispose(); return; }
+    // (released: a late command - sound, arm - must not start the audio again, in the parent
+    // page on the web, where nothing would close it, #483)
+    if (state.disposed) return;
     const d = state.drone;
     if (!d) return;
     // a replay shows a recorded flight: the pilot's arm / mode commands don't apply to it
@@ -634,7 +644,9 @@
         // a real map's files (the app downloads them: { map, photos }, each { url, integrity })
         const files = m.files && typeof m.files === 'object' ? m.files : null;
         const mirror = gfxOn('mirror', null); // (null: the quality's)
-        const world = new World(scene, { map: mapId, quality: state.quality, time, weather, vertexTextures, files, mirror: mirror === null ? undefined : mirror ? 0.5 : 0 });
+        // (the lake mirror draws into a half-float target: only where the GPU can, #481)
+        const floatTargets = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+        const world = new World(scene, { map: mapId, quality: state.quality, time, weather, vertexTextures, floatTargets, files, mirror: mirror === null ? undefined : mirror ? 0.5 : 0 });
         const lesson = createLesson(m.lesson || 'free');
         if (m.lesson && lesson.id !== m.lesson) reportError(window.QI18n.t('unknownId', { id: String(m.lesson) }), true);
         // the world steps take ~70 % of the load, shaders and the minimap the rest
@@ -811,7 +823,7 @@
       obst = state.obst;
     }
     const want = d.rssi * obst;
-    state.linkQ += (want - state.linkQ) * Math.min(1, dt / 0.25);
+    state.linkQ += (want - state.linkQ) * ease(dt, 4);
   }
 
   function updateCamera(dt) {
@@ -828,7 +840,7 @@
         // gimbal's downward pitch here (an FPV camera tilts up instead, see below).
         tmpE.setFromQuaternion(d.q, 'YXZ');
         tmpQ.setFromEuler(tmpE.set(-tilt, tmpE.y, 0, 'YXZ'));
-        state.gimbalQ.slerp(tmpQ, Math.min(1, dt * 12));
+        state.gimbalQ.slerp(tmpQ, ease(dt, 12));
         camera.quaternion.copy(state.gimbalQ);
       } else {
         tmpQ.setFromAxisAngle(X_AXIS, tilt);
@@ -852,7 +864,7 @@
       const g = d.world.terrain.heightAt(tmpV.x, tmpV.z) + 0.3;
       if (tmpV.y < g) tmpV.y = g;
       if (state.camSmooth.lengthSq() === 0) state.camSmooth.copy(tmpV);
-      state.camSmooth.lerp(tmpV, Math.min(1, dt * 6));
+      state.camSmooth.lerp(tmpV, ease(dt, 6));
       camera.position.copy(state.camSmooth);
       camera.lookAt(tmpV2.copy(d.pos).add(tmpV.set(0, 0.15, 0)));
       camera.fov = 75;
@@ -866,7 +878,7 @@
       camera.lookAt(d.pos);
       const snap = state.losView !== true || state.camSmooth.lengthSq() === 0;
       if (snap) state.losQ.copy(camera.quaternion);
-      else state.losQ.slerp(camera.quaternion, Math.min(1, dt * 9));
+      else state.losQ.slerp(camera.quaternion, ease(dt, 9));
       camera.quaternion.copy(state.losQ);
       state.camSmooth.copy(camera.position);
       const dist = camera.position.distanceTo(d.pos);
@@ -920,10 +932,10 @@
     camera.near = Math.max(0.05, n);
   }
 
-  function updateModel() {
+  function updateModel(dt) {
     const d = state.drone, m = state.model;
     m.position.copy(d.pos); m.quaternion.copy(d.q);
-    window.QReplay.animateProps(m, d.motor);
+    window.QReplay.animateProps(m, d.motor, dt);
     if (state.ghost) state.ghost.update(state.attemptT);
   }
 
@@ -1200,7 +1212,7 @@ load ms  ${perf.load}` : '');
     }
     const tU0 = performance.now();
     updateCamera(dt);
-    updateModel();
+    updateModel(still ? 0 : dt);
     // (how hard the props blow: their thrust over the drone's weight, none disarmed or crashed)
     const blow = d.armed && !d.crashed ? Math.min(1.5, (d.motorThrust[0] + d.motorThrust[1] + d.motorThrust[2] + d.motorThrust[3]) / (d.p.mass * 9.81)) : 0;
     state.world.update(state.paused ? 0 : dt, camera.position, d.pos, d.wind, blow);

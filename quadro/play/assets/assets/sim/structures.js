@@ -563,12 +563,16 @@
     });
     const mesh = new THREE.Mesh(g, mat);
     mesh.name = 'wires';
-    // (the screen's size in its pixels, the least width in them)
+    // (the size of what is drawn into, in its pixels, and the least width in them: the lake
+    // mirror's target is half the screen - sized as the screen, its wires came out twice as
+    // thick, #484)
     const size = new THREE.Vector2();
     mesh.onBeforeRender = (renderer) => {
       renderer.getDrawingBufferSize(size);
+      const rt = renderer.getRenderTarget(), k = rt && size.x > 0 ? rt.width / size.x : 1;
+      if (rt) size.set(rt.width, rt.height);
       mat.uniforms.res.value.copy(size);
-      mat.uniforms.minPx.value = WIRE_MIN_PX * renderer.getPixelRatio();
+      mat.uniforms.minPx.value = WIRE_MIN_PX * renderer.getPixelRatio() * k;
     };
     return mesh;
   }
@@ -676,5 +680,5 @@
     b.finish();
   }
 
-  window.QStructures = { build, real, TriCollider, SegCollider, cityCell, CITY, HALL, RACK_X, RACK_Z, BANDO, BANDO_HOLES };
+  window.QStructures = { build, real, TriCollider, SegCollider, cityCell, CITY, HALL, RACK_X, RACK_Z, BANDO, BANDO_HOLES, wireRibbons, WIRE_MIN_PX };
 })();

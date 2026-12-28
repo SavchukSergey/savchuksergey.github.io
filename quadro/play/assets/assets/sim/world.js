@@ -2026,12 +2026,13 @@
             {
               // contact shade (#421): darker under the trees and along the walls (the light from
               // the sky most; the sun's a little: under a canopy it mostly doesn't reach either)
+              // (sampled outside any branch: its mipmaps need the derivatives, which a branch
+              // that differs between neighbouring pixels leaves undefined - a seam on Mali, #484)
               vec2 qCU = (vWPos.xz - qContactGrid.xy) * qContactGrid.z;
-              if (qContactGrid.w > 0.5 && qCU.x > 0.0 && qCU.x < 1.0 && qCU.y > 0.0 && qCU.y < 1.0) {
-                float qC = texture2D(tContact, qCU).r;
-                reflectedLight.indirectDiffuse *= qC; reflectedLight.indirectSpecular *= qC;
-                reflectedLight.directDiffuse *= mix(1.0, qC, 0.5);
-              }
+              float qCIn = qContactGrid.w > 0.5 && all(greaterThan(qCU, vec2(0.0))) && all(lessThan(qCU, vec2(1.0))) ? 1.0 : 0.0;
+              float qC = mix(1.0, texture2D(tContact, clamp(qCU, 0.0, 1.0)).r, qCIn);
+              reflectedLight.indirectDiffuse *= qC; reflectedLight.indirectSpecular *= qC;
+              reflectedLight.directDiffuse *= mix(1.0, qC, 0.5);
             }`)
           .replace('#include <common>', '#include <common>\nuniform sampler2D tContact;\nuniform vec4 qContactGrid;\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\nuniform sampler2D tDetail;\nuniform float qAmt;\nuniform float qRockAmt;\nuniform vec4 qFine;\n' + (P ? 'uniform sampler2D tPhotoN, tPhotoF;\nuniform vec3 qPhotoN, qPhotoF;\n' : '') + NOISE_TEX_GLSL + TERRAIN_DETAIL_GLSL + (G ? GROUND_TEX_FRAG_GLSL : ''))
           .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
@@ -2101,7 +2102,9 @@
       const ext = fancy ? this._waterExtras(t) : null;
       // the lake's mirror (#451): the scene drawn from below its surface each frame (renderMirror)
       // (opts.mirror: the pilot's choice, #454, over the quality's)
-      const mq = (this.opts.mirror ?? qualityOf(this.quality).mirror) || 0;
+      // (opts.floatTargets false: the GPU can't draw into a half-float target, the mirror's: none -
+      // else a black lake and a GL error every frame, #481)
+      const mq = this.opts.floatTargets === false ? 0 : (this.opts.mirror ?? qualityOf(this.quality).mirror) || 0;
       this.mirror = ext && mq > 0 && t.water > -500 && !this._sync ? {
         y: t.water, scale: mq, target: null, cam: new THREE.PerspectiveCamera(), hide: [],
         u: { tMirror: { value: null }, mirrorM: { value: new THREE.Matrix4() }, mirrorOn: { value: new THREE.Vector2(0, t.water) } },
@@ -2762,7 +2765,12 @@
       const dst = f.mesh.instanceMatrix.array;
       if (on) dst.set(src.subarray(0, f.n * 16), f.start * 16);
       else for (let i = 0; i < f.n; i++) zero.toArray(dst, (f.start + i) * 16);
-      f.mesh.instanceMatrix.needsUpdate = true;
+      // only this chunk's matrices go to the GPU, not the block's thousands (#489); the renderer
+      // clears the ranges once it has sent them - a block not drawn meanwhile sends all at once
+      const im = f.mesh.instanceMatrix;
+      if (im.updateRanges.length >= 32) { im.clearUpdateRanges(); im.addUpdateRange(0, dst.length); }
+      else im.addUpdateRange(f.start * 16, f.n * 16);
+      im.needsUpdate = true;
       f.mesh.userData.shown += on ? f.n : -f.n;
       f.mesh.visible = f.mesh.userData.shown > 0;
     }
