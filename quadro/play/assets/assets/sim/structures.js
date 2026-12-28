@@ -4,7 +4,7 @@
 // skips groups far from the drone.
 (function () {
   'use strict';
-  const { part, merge, M } = window.QWorld;
+  const { part, merge, M, surfaceDetail } = window.QWorld;
   const { mulberry32 } = window.QNoise;
   const V = THREE.Vector3;
 
@@ -32,7 +32,7 @@
     end() { if (this.group && this.group.list.length) this.groups.push(this.group); this.group = null; }
     finish() {
       if (!this.parts.length) return;
-      const mesh = new THREE.Mesh(merge(this.parts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 }));
+      const mesh = new THREE.Mesh(merge(this.parts), surfaceDetail(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 }), this.world.quality));
       mesh.castShadow = true; mesh.receiveShadow = true;
       this.world.scene.add(mesh);
       this.world.footprints.push(...this.footprints);
@@ -470,6 +470,7 @@
     }
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 });
     mat.onBeforeCompile = windowsShader;
+    surfaceDetail(mat, world.quality);
     for (const ranges of tiles.values()) {
       let n = 0;
       for (const [a, b] of ranges) n += b - a;

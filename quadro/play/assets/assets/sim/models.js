@@ -16,8 +16,31 @@
 
   // ------------------------------------------------------------------ materials
   const std = (color, roughness = 0.5, metalness = 0.1) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
+  /** Carbon fibre's 2 x 2 twill (#452): 3 mm tows, the two directions' sheen apart, on the face's
+   *  dominant plane (the part's own coordinates); faded out once a tow is under ~2 px. */
+  function weave(mat) {
+    mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vQL, vQLN;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvQL = position; vQLN = normal;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vQL, vQLN;')
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          {
+            vec3 a = abs(vQLN);
+            vec2 uv = (a.x > a.y && a.x > a.z ? vQL.yz : a.y > a.z ? vQL.xz : vQL.xy) / 0.003;
+            float on = 1.0 - smoothstep(0.25, 0.5, max(fwidth(uv.x), fwidth(uv.y)));
+            float warp = step(mod(floor(uv.x) + floor(uv.y), 4.0), 1.5);
+            vec2 f = fract(uv);
+            float tow = mix(sin(f.y * 3.14159), sin(f.x * 3.14159), warp);
+            diffuseColor.rgb *= mix(1.0, mix(0.7, 1.35, warp) * (0.8 + 0.2 * tow), on);
+          }`);
+    };
+    mat.customProgramCacheKey = () => 'qWeave';
+    return mat;
+  }
   const M = {
-    carbon: () => std(0x1b1c1f, 0.35, 0.3),
+    carbon: () => weave(std(0x1b1c1f, 0.35, 0.3)),
     black: () => std(0x16171a, 0.6, 0.1),
     rubber: () => std(0x101012, 0.9, 0),
     metal: () => std(0x8d939b, 0.3, 0.85),

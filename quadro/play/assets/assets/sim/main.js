@@ -75,6 +75,12 @@
       return /SwiftShader|Basic Render Driver|llvmpipe|softpipe|Software Rasterizer/i.test(name);
     } catch (e) { return false; }
   }
+  /** An advanced graphics option (#454: cfg.gfx[k], 'on' or 'off'), else [auto] (the quality's). */
+  function gfxOn(k, auto) {
+    const v = state.cfg && state.cfg.gfx && state.cfg.gfx[k];
+    return v === 'on' ? true : v === 'off' ? false : auto;
+  }
+
   function makeRenderer(q) {
     // (high on a mobile GPU: everything else of high, the plain depth of medium)
     const Q = window.QTerrain.qualityOf(q), logDepth = Q.logDepth && !tiledGpu();
@@ -101,9 +107,12 @@
       send({ t: 'event', e: 'gfxRestored', msg: '' }); // the app takes its "graphics lost" banner down
     });
     // ultra: the scene through the post chain (post.js); without it if it can't be made
+    // (or below it, for the bloom or the sun shafts asked for: not on low)
     post = null;
-    if (Q.post && window.QPost) {
-      try { post = window.QPost.create(THREE, renderer); } catch (e) { console.error(e); post = null; }
+    const bloom = gfxOn('bloom', Q.post), shafts = gfxOn('shafts', Q.post);
+    state.shaftsOn = shafts;
+    if ((Q.post || ((bloom || shafts) && !Q.lowShader)) && window.QPost) {
+      try { post = window.QPost.create(THREE, renderer, { bloom }); } catch (e) { console.error(e); post = null; }
     }
     state.post = post; // (window.__sim.post: its exposure for a look)
     // the FPV feed's pass (feed.js, #447): not on low; the post chain's scene target is multisampled
@@ -138,6 +147,20 @@
   overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), overlayMat));
 
   let post = null; // the post chain (ultra quality: post.js)
+  /** The lake's reflection (#451: world.js renderMirror), before the frame's scene. */
+  function drawMirror() {
+    const w = state.world;
+    if (!w || !w.mirror) return;
+    try { w.renderMirror(renderer, camera, renderer.getDrawingBufferSize(tmpSize)); } catch (e) { console.error(e); w.mirror.u.mirrorOn.value.x = 0; w.mirror = null; }
+  }
+
+  /** The sun shafts' sun (#450) for the post chain (post.js shaftStrength), once a world. */
+  function sunShafts() {
+    const w = state.world, a = w && w.atmos;
+    if (!a) return null;
+    if (state._shaftW !== w) { state._shaftW = w; state._shaft = { dir: w.sunDir, color: a.sunColor, strength: state.shaftsOn ? window.QPost.shaftStrength(a, w.sunDir) : 0 }; }
+    return state._shaft;
+  }
   let feed = null; // the FPV feed's pass (feed.js)
   const tmpSize = new THREE.Vector2();
   function resize() {
@@ -221,6 +244,12 @@
     }
     if (typeof c.sound === 'boolean') out.sound = c.sound;
     if (['clean', 'digital', 'analog'].includes(c.feed)) out.feed = c.feed;
+    // advanced graphics (#454): each 'on' or 'off', else (unknown, missing) the quality's own
+    if (c.gfx && typeof c.gfx === 'object') {
+      const g = {};
+      for (const k of ['shafts', 'mirror', 'bloom']) if (c.gfx[k] === 'on' || c.gfx[k] === 'off') g[k] = c.gfx[k];
+      if (Object.keys(g).length) out.gfx = g;
+    }
     // practice options (free flight): only a real true turns one on
     if (c.endlessBattery === true) out.endlessBattery = true;
     if (c.endlessSignal === true) out.endlessSignal = true;
@@ -591,7 +620,8 @@
         const vertexTextures = caps.maxVertexTextures >= 2;
         // a real map's files (the app downloads them: { map, photos }, each { url, integrity })
         const files = m.files && typeof m.files === 'object' ? m.files : null;
-        const world = new World(scene, { map: mapId, quality: state.quality, time, weather, vertexTextures, files });
+        const mirror = gfxOn('mirror', null); // (null: the quality's)
+        const world = new World(scene, { map: mapId, quality: state.quality, time, weather, vertexTextures, files, mirror: mirror === null ? undefined : mirror ? 0.5 : 0 });
         const lesson = createLesson(m.lesson || 'free');
         if (m.lesson && lesson.id !== m.lesson) reportError(window.QI18n.t('unknownId', { id: String(m.lesson) }), true);
         // the world steps take ~70 % of the load, shaders and the minimap the rest
@@ -613,6 +643,10 @@
         drone.onEvent = (e) => { if (!state.replay) send({ t: 'event', e, msg: eventMsg(e) }); };
         const model = buildDroneModel(state.cfg.preset || 'fpv');
         scene.add(model);
+        // (the last world's mirror target: its GPU memory)
+        if (state.world && state.world.mirror && state.world.mirror.target) state.world.mirror.target.dispose();
+        // the colour grade for its time and weather (#453: the post chain's, or the feed's without it)
+        { const g = window.QPost ? window.QPost.gradeFor(time, weather) : null; if (g) { if (post) post.setGrade(g); if (feed) feed.setGrade(g); } }
         Object.assign(state, { scene, world, drone, model, lesson, view: VIEWS.includes(m.view) ? m.view : 'fpv' });
         applyConfig();
         resetDrone();
@@ -636,6 +670,8 @@
         if (into) renderer.setRenderTarget(into);
         try { renderer.compile(scene, camera); } finally { if (into) renderer.setRenderTarget(null); }
         if (feed) { try { feed.compile(); } catch (e) { console.error(e); } }
+        // the lake's mirror (#451): drawn once, its programs (a half-float target's) made now
+        if (world.mirror) { try { world.renderMirror(renderer, camera, renderer.getDrawingBufferSize(tmpSize)); } catch (e) { console.error(e); world.mirror = null; } }
         const tCompile = performance.now() - tc;
         // minimap: rendered while the loading screen is still up, so it doesn't stall the first
         // flying frames (it used to be drawn right after 'loaded')
@@ -1178,13 +1214,14 @@ load ms  ${perf.load}` : '');
       u.uSnow.value = look.snow; u.uTear.value = look.tear; u.uColour.value = look.colour;
       u.uBlock.value = look.block; u.uSoft.value = look.soft; u.uBlack.value = look.black;
       const restore = feed.widen(camera);
+      drawMirror();
       renderer.setRenderTarget(feed.target);
-      if (post) post.render(state.scene, camera, dt);
+      if (post) post.render(state.scene, camera, dt, sunShafts());
       else { renderer.clear(); renderer.render(state.scene, camera); }
       restore();
       feed.render(null, !post);
-    } else if (post) post.render(state.scene, camera, dt);
-    else renderer.render(state.scene, camera);
+    } else if (post) { drawMirror(); post.render(state.scene, camera, dt, sunShafts()); }
+    else { drawMirror(); renderer.render(state.scene, camera); }
     if (perf.on) perfFrame(now, tU0 - tP0, tR0 - tU0, performance.now() - tR0);
     if (noise > 0.01) renderer.render(overlayScene, overlayCam);
     if (lerp) { d.pos.copy(state.curPos); d.q.copy(state.curQ); }
@@ -1260,7 +1297,9 @@ load ms  ${perf.load}` : '');
       state.input.roll = ax('ArrowRight', 'ArrowLeft');
     }, 16);
     load({ map: params.get('map') || 'hills', lesson: params.get('lesson') || 'free', quality: params.get('q') || 'high', perf: params.get('perf') === '1',
-      cfg: { preset: params.get('preset') || 'fpv', mode: params.get('mode') || 'angle', wind: 3, windDir: 325, turbulence: 0.5, feed: params.get('feed') || 'clean' }, view: params.get('view') || 'fpv',
+      cfg: { preset: params.get('preset') || 'fpv', mode: params.get('mode') || 'angle', wind: 3, windDir: 325, turbulence: 0.5, feed: params.get('feed') || 'clean',
+        // (?shafts=on, ?mirror=off, ?bloom=on: the advanced graphics, #454)
+        gfx: { shafts: params.get('shafts'), mirror: params.get('mirror'), bloom: params.get('bloom') } }, view: params.get('view') || 'fpv',
       time: params.get('time') || 'noon', weather: params.get('weather') || 'clear', demo: params.get('demo') || undefined });
   } else {
     send({ t: 'ready', softwareGpu: softwareGpu() });

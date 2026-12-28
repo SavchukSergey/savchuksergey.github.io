@@ -189,6 +189,100 @@
     vec4 qtnoise4(vec2 p) { return texture2D(tNoise, p * (1.0 / 128.0)); }
   `;
 
+  /** Surface detail for man-made things (#452), made in the shader (nothing downloaded): on a
+   *  vertex-coloured MeshStandardMaterial, a pattern by each surface's colour and tilt - dark
+   *  blue panes glossy; flat tops (roofs, roads, slabs) grain and stains; pitched roofs rows of
+   *  tiles; walls boards (a barn's red), bricks (warm colours) or plaster and concrete (the
+   *  rest: grain, weathering, rain streaks) - with their relief (a bump from the pattern's
+   *  height in metres) and roughness. The fine parts fade out as a pixel grows (no shimmer). Not
+   *  on low. Keeps a material's own onBeforeCompile (the real houses' windows), run first. */
+  function surfaceDetail(mat, quality) {
+    if (qualityOf(quality).lowShader) return mat;
+    const prev = mat.onBeforeCompile && mat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ? mat.onBeforeCompile : null;
+    mat.onBeforeCompile = (sh, r) => {
+      if (prev) prev(sh, r);
+      sh.uniforms.tNoise = { value: noiseTexture() };
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vQW, vQN;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\nvQW = (modelMatrix * vec4(transformed, 1.0)).xyz; vQN = normalize(mat3(modelMatrix) * objectNormal);');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+          varying vec3 vQW, vQN;
+          ${NOISE_TEX_GLSL}
+          float qDetH = 0.0, qDetR = 1.0;
+          float qHash(vec2 c) { return fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453); }
+          // a groove at the cell's edges: 1 inside, 0 within w of an edge (smoothed over a pixel aw)
+          float qCell(float f, float w, float aw) { return smoothstep(w - aw, w + aw, f) * (1.0 - smoothstep(1.0 - w - aw, 1.0 - w + aw, f)); }`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          {
+            vec3 n = normalize(vQN), p = vQW, c = diffuseColor.rgb;
+            float px = max(length(fwidth(p)), 1e-4);
+            float fine = 1.0 - smoothstep(0.02, 0.08, px), mid = 1.0 - smoothstep(0.1, 0.5, px);
+            float hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b)), l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float sat = (hi - lo) / max(hi, 1e-3);
+            float stain = qtnoise4(p.xz * 0.6 + p.y * vec2(0.37, -0.21)).r;
+            if (n.y < -0.5) {
+              // (an underside: eaves, a box's bottom - plain)
+            } else if (l < 0.035 && c.b >= c.r) {
+              qDetR = 0.15; // glass
+            } else if (n.y > 0.97) {
+              float g = qtnoise4(p.xz * 9.0).g;
+              diffuseColor.rgb *= mix(1.0, 0.9 + 0.2 * g, fine) * mix(1.0, 0.88 + 0.24 * stain, mid);
+              qDetH = g * 0.003 * fine;
+            } else if (n.y > 0.25) {
+              // rows at a constant height run across the slope; each tile's lower edge a step
+              vec2 dn = normalize(n.xz + 1e-5);
+              float along = dot(p.xz, vec2(-dn.y, dn.x)), row = p.y / 0.11, rf = fract(row);
+              float col = along / 0.24 + 0.5 * mod(floor(row), 2.0), cf = fract(col);
+              float aw = fwidth(col) + 0.02;
+              float t = qHash(vec2(floor(row), floor(col)));
+              float tile = qCell(cf, 0.05, aw) * (0.2 + 0.8 * rf);
+              diffuseColor.rgb *= mix(1.0, (0.75 + 0.5 * t) * (0.45 + 0.75 * tile), mid) * mix(1.0, 0.85 + 0.3 * stain, mid);
+              qDetH = rf * 0.02 * fine;
+              qDetR = mix(1.0, 0.85 + 0.3 * t, mid);
+            } else {
+              float u = dot(p.xz, vec2(-n.z, n.x));
+              bool warm = c.r > c.g * 1.12 && c.r > c.b * 1.2;
+              if (warm && sat > 0.55 && l < 0.15) {
+                // boards, upright, with dark gaps and a long grain
+                float b = u / 0.19, bf = fract(b), aw = fwidth(b) + 0.02;
+                float gap = qCell(bf, 0.03, aw);
+                float grain = qtnoise4(vec2(u * 14.0, p.y * 0.9)).g;
+                diffuseColor.rgb *= mix(1.0, (0.55 + 0.45 * gap) * (0.9 + 0.2 * grain) * (0.9 + 0.2 * qHash(vec2(floor(b), 3.0))), mid);
+                qDetH = gap * 0.006 * fine;
+              } else if (warm && sat > 0.3 && l < 0.3) {
+                // bricks: 24 x 7.5 cm, every other course half a brick along, in lighter mortar
+                float row = p.y / 0.075, rf = fract(row), col = u / 0.24 + 0.5 * mod(floor(row), 2.0), cf = fract(col);
+                float awr = fwidth(row) + 0.03, awc = fwidth(col) + 0.02;
+                float brick = qCell(rf, 0.08, awr) * qCell(cf, 0.03, awc);
+                float t = qHash(vec2(floor(row), floor(col)));
+                vec3 mortar = vec3(0.42, 0.4, 0.37) * (0.6 + 0.4 * l / max(hi, 1e-3));
+                diffuseColor.rgb = mix(diffuseColor.rgb, mix(mortar, diffuseColor.rgb * (0.82 + 0.3 * t), brick), fine);
+                qDetH = brick * 0.008 * fine;
+              } else {
+                // plaster and concrete: grain, patches, and rain run down from the top
+                float g = qtnoise4(vec2(u, p.y) * 11.0).g;
+                float streak = qtnoise4(vec2(u * 1.7, p.y * 0.07)).b;
+                diffuseColor.rgb *= mix(1.0, 0.93 + 0.14 * g, fine) * mix(1.0, (0.9 + 0.2 * stain) * (1.0 - 0.14 * smoothstep(0.5, 0.8, streak)), mid);
+                qDetH = g * 0.002 * fine;
+              }
+            }
+          }`)
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor * qDetR, 0.04, 1.0);')
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+          {
+            // the pattern's relief (heights in metres, the view's in metres: a true bump)
+            vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
+            vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
+            float det = dot(sx, r1);
+            vec3 grad = sign(det) * (dFdx(qDetH) * r1 + dFdy(qDetH) * r2);
+            normal = normalize(abs(det) * normal - grad);
+          }`);
+    };
+    mat.customProgramCacheKey = () => 'qSurfaceDetail' + (prev ? ':' + prev.toString().length : '');
+    return mat;
+  }
+
   /** The ground's close-up detail, made here (no image to download): a tiling 256 x 256 texture,
    *  R = soil and grass (clumps and fine grain), G = rock (cracks and strata, the bands
    *  along v). R is also the height of the ground's small bumps (the terrain shader). */
@@ -1838,7 +1932,8 @@
       // grass tufts around the drone (not on low quality: weak GPUs)
       if (Q.grass > 0 && T.def.grass !== false) {
         this.grass = new GrassCover(this.fine, T, Q.grass, 0.62);
-        this.scene.add(this.grass.mesh(this._grassMaterial()));
+        this.grassMesh = this.grass.mesh(this._grassMaterial());
+        this.scene.add(this.grassMesh);
       }
     }
 
@@ -1863,7 +1958,7 @@
         if (!o) continue;
         this.scene.remove(o); o.geometry.dispose(); o.material.dispose();
       }
-      this.fine = null; this.grass = undefined;
+      this.fine = null; this.grass = undefined; this.grassMesh = null;
     }
 
     /** The tufts' material: lit like the ground (normals straight up), coloured by it. */
@@ -2004,13 +2099,20 @@
       if (t.water < -500 && !rivers.length) return;
       const def = this.def, a = this.atmos, fancy = !qualityOf(this.quality).lowShader;
       const ext = fancy ? this._waterExtras(t) : null;
+      // the lake's mirror (#451): the scene drawn from below its surface each frame (renderMirror)
+      // (opts.mirror: the pilot's choice, #454, over the quality's)
+      const mq = (this.opts.mirror ?? qualityOf(this.quality).mirror) || 0;
+      this.mirror = ext && mq > 0 && t.water > -500 && !this._sync ? {
+        y: t.water, scale: mq, target: null, cam: new THREE.PerspectiveCamera(), hide: [],
+        u: { tMirror: { value: null }, mirrorM: { value: new THREE.Matrix4() }, mirrorOn: { value: new THREE.Vector2(0, t.water) } },
+      } : null;
       const mat = new THREE.ShaderMaterial({
         transparent: true, fog: true,
-        defines: ext ? { Q_WATER_FANCY: 1 } : {},
+        defines: Object.assign(ext ? { Q_WATER_FANCY: 1 } : {}, this.mirror ? { Q_WATER_MIRROR: 1 } : {}),
         uniforms: Object.assign(THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
           time: { value: 0 }, tNoise: { value: noiseTexture() }, top: { value: a.top.clone() }, horizon: { value: a.horizon.clone() },
           deep: { value: new THREE.Color(0x1f4a5a).multiplyScalar(Math.min(1, a.hemiI / 1.15)) }, sunDir: { value: this.sunDir }, sunColor: { value: a.sunColor.clone().multiplyScalar(a.sunI / 3.2) },
-        }]), ext ? ext.uniforms : {}, {
+        }]), ext ? ext.uniforms : {}, this.mirror ? this.mirror.u : {}, {
           // (shared, not cloned: the textures are the world's, the drone's wash moves)
           qWash: (this._treeWash = this._treeWash || { value: new THREE.Vector4(0, -1e4, 0, 0) }),
         }),
@@ -2028,6 +2130,9 @@
           uniform vec4 qWash;
           #ifdef Q_WATER_FANCY
           uniform sampler2D tSky, tHz, tGround; uniform float skyK, hzFog; uniform vec3 hillCol, foamCol; uniform vec4 gGrid;
+          #endif
+          #ifdef Q_WATER_MIRROR
+          uniform sampler2D tMirror; uniform mat4 mirrorM; uniform vec2 mirrorOn;
           #endif
           #include <fog_pars_fragment>
           #include <logdepthbuf_pars_fragment>
@@ -2066,6 +2171,17 @@
             vec2 sk = texture2D(tHz, vec2(atan(R.z, R.x) * 0.15915494 + 0.5, 0.5)).rg;
             float hill = smoothstep(-0.03, 0.03, sk.x * length(R.xz) - R.y);
             refl = mix(refl, mix(hillCol, horizon, 1.0 - exp(-sk.y * 1000.0 * hzFog)), hill);
+            #ifdef Q_WATER_MIRROR
+            // the lake's mirror: what stands round it (trees, hills, houses, the drone), rippled by
+            // the waves; on the lake's level only (a river's slope: the sky and skyline above)
+            if (mirrorOn.x > 0.5) {
+              vec4 mp = mirrorM * vec4(vW.x, mirrorOn.y, vW.z, 1.0);
+              // (rippled past the picture's edge: its edge's texels, not the sky's map's light)
+              vec2 muv = clamp(mp.xy / mp.w + N.xz * 0.035, vec2(0.001), vec2(0.999));
+              float mon = 1.0 - smoothstep(0.15, 0.6, abs(vW.y - mirrorOn.y));
+              refl = mix(refl, texture2D(tMirror, muv).rgb, mon);
+            }
+            #endif
             #else
             vec3 refl = mix(horizon, top, clamp(R.y * 1.5, 0.0, 1.0));
             #endif
@@ -2104,8 +2220,65 @@
         const water = new THREE.Mesh(new THREE.PlaneGeometry(16000, 16000, 1, 1), mat);
         water.rotation.x = -Math.PI / 2; water.position.y = t.water;
         this.scene.add(water);
+        if (this.mirror) this.mirror.hide.push(water);
       }
-      for (const r of rivers) this.scene.add(new THREE.Mesh(riverRibbon(r, t.water), mat));
+      for (const r of rivers) {
+        const m = new THREE.Mesh(riverRibbon(r, t.water), mat);
+        this.scene.add(m);
+        if (this.mirror) this.mirror.hide.push(m);
+      }
+    }
+
+    /** The lake's mirror (#451): the scene (without the water and the grass) from [camera]
+     *  mirrored at the lake's surface, cut there (an oblique near plane: nothing under the water),
+     *  into a half-float target [scale] of the drawing buffer [size]; the water reads it. Off with
+     *  the camera at or under the surface. Leaves the renderer's target as it was. */
+    renderMirror(renderer, camera, size) {
+      const M = this.mirror;
+      if (!M) return;
+      const on = M.u.mirrorOn.value;
+      camera.updateMatrixWorld();
+      const cp = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+      if (cp.y < M.y + 0.05) { on.x = 0; return; }
+      const w = Math.max(16, Math.floor(size.x * M.scale)), h = Math.max(16, Math.floor(size.y * M.scale));
+      if (!M.target) {
+        M.target = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType });
+        M.u.tMirror.value = M.target.texture;
+      } else if (M.target.width !== w || M.target.height !== h) M.target.setSize(w, h);
+      // the camera mirrored: its place and its view's directions reflected in the plane y = M.y
+      const vc = M.cam, e = camera.matrixWorld.elements;
+      const fwd = new THREE.Vector3(-e[8], -e[9], -e[10]), up = new THREE.Vector3(e[4], e[5], e[6]);
+      fwd.y = -fwd.y; up.y = -up.y;
+      vc.position.set(cp.x, 2 * M.y - cp.y, cp.z);
+      vc.up.copy(up);
+      vc.lookAt(vc.position.x + fwd.x, vc.position.y + fwd.y, vc.position.z + fwd.z);
+      vc.updateMatrixWorld();
+      vc.matrixWorldInverse.copy(vc.matrixWorld).invert();
+      vc.projectionMatrix.copy(camera.projectionMatrix);
+      vc.projectionMatrixInverse.copy(camera.projectionMatrixInverse);
+      // where a point of the plane falls in the mirror's picture (before the near plane is bent:
+      // that changes depth only)
+      M.u.mirrorM.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
+        .multiply(vc.projectionMatrix).multiply(vc.matrixWorldInverse);
+      // the near plane on the water (Lengyel's oblique frustum): what is under it isn't drawn
+      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -M.y).applyMatrix4(vc.matrixWorldInverse);
+      const c = new THREE.Vector4(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant), P = vc.projectionMatrix.elements;
+      const q = new THREE.Vector4((Math.sign(c.x) + P[8]) / P[0], (Math.sign(c.y) + P[9]) / P[5], -1, (1 + P[10]) / P[14]);
+      c.multiplyScalar(2 / c.dot(q));
+      P[2] = c.x; P[6] = c.y; P[10] = c.z + 1 - 0.003; P[14] = c.w;
+      vc.projectionMatrixInverse.copy(vc.projectionMatrix).invert();
+      const hidden = M.hide.concat(this.grassMesh ? [this.grassMesh] : []), was = hidden.map((o) => o.visible);
+      for (const o of hidden) o.visible = false;
+      const target = renderer.getRenderTarget(), shadows = renderer.shadowMap.autoUpdate;
+      renderer.shadowMap.autoUpdate = false; // (the sun's shadows as the frame's own drawing left them)
+      try {
+        renderer.setRenderTarget(M.target); renderer.clear(); renderer.render(this.scene, vc);
+      } finally {
+        renderer.shadowMap.autoUpdate = shadows;
+        renderer.setRenderTarget(target);
+        hidden.forEach((o, i) => { o.visible = was[i]; });
+      }
+      on.x = 1;
     }
 
     /** The water's extras (#425; not on low): the sky to reflect (the light's map), the skyline
@@ -2210,7 +2383,7 @@
         this._addBuildingColliders(s, rr);
       }
       if (!parts.length) return;
-      const mesh = new THREE.Mesh(merge(parts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }));
+      const mesh = new THREE.Mesh(merge(parts), surfaceDetail(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), this.quality));
       mesh.castShadow = true; mesh.receiveShadow = true;
       this.scene.add(mesh);
     }
@@ -2759,5 +2932,5 @@
     addCollider(min, max, kind) { this.colliders.push({ min, max, kind }); }
   }
 
-  window.QWorld = { photoSkyId, outerNearMaterial, OUTER_NEAR, impostorMaterial, IMP_AZ, IMP_EL, GrassCover, SUN_MASK, sunMaskSteps, skyLight, riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS, detailData, GROUND_TYPES, GROUND_REFS, groundRefs };
+  window.QWorld = { photoSkyId, surfaceDetail, outerNearMaterial, OUTER_NEAR, impostorMaterial, IMP_AZ, IMP_EL, GrassCover, SUN_MASK, sunMaskSteps, skyLight, riverRibbon, World, MAPS, part, merge, M, padMesh, TIMES, WEATHERS, detailData, GROUND_TYPES, GROUND_REFS, groundRefs };
 })();

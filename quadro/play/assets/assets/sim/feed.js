@@ -11,6 +11,8 @@
   'use strict';
 
   const VERT = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+  // the colour grade's GLSL (post.js, loaded first; on its own, as tests load it: none)
+  const GRADE = (window.QPost && window.QPost.GRADE_GLSL) || 'uniform vec3 uLift, uGain; uniform vec2 uSatCon; vec3 qGrade(vec3 c) { return c; }';
   const FRAG = `
     uniform sampler2D tSrc;
     uniform vec2 uTan, uOutTan;  // half-view tangents (x, y): the drawn frame's, the feed's
@@ -21,6 +23,7 @@
     uniform vec2 uRes;
     varying vec2 vUv;
     #include <tonemapping_pars_fragment>
+    ${GRADE}
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
     // v turned by the rotation vector a (Rodrigues)
     vec3 turn(vec3 v, vec3 a) {
@@ -78,7 +81,8 @@
         c.b += fetch(s0 - off).b - fetch(s0).b;
       }
       #ifdef TONEMAP
-        c = ACESFilmicToneMapping(c);
+        // (no post chain: the grade here; with it, the chain's already in the picture)
+        c = qGrade(ACESFilmicToneMapping(c));
       #endif
       c = clamp(c, 0.0, 1.0);
       // the lens's darker corners
@@ -133,6 +137,7 @@
       uBarrel: { value: 0 }, uFringe: { value: 0 }, uVignette: { value: 0 }, uW: { value: new THREE.Vector3() },
       uReadout: { value: 0 }, uShutter: { value: 0 }, uTime: { value: 0 }, uSnow: { value: 0 }, uTear: { value: 0 },
       uColour: { value: 1 }, uBlock: { value: 0 }, uSoft: { value: 0 }, uBlack: { value: 0 }, uRes: { value: new THREE.Vector2(4, 4) },
+      uLift: { value: new THREE.Vector3(1, 1, 1) }, uGain: { value: new THREE.Vector3(1, 1, 1) }, uSatCon: { value: new THREE.Vector2(1, 0) },
     };
     const mat = (tonemap) => new THREE.ShaderMaterial({
       vertexShader: VERT, fragmentShader: FRAG, uniforms, depthTest: false, depthWrite: false, toneMapped: false,
@@ -145,6 +150,8 @@
     const qCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     return {
       target, uniforms,
+      /** The colour grade (post.js gradeFor's), applied without the post chain. */
+      setGrade(g) { if (window.QPost) window.QPost.setGrade(uniforms, g); },
       setSize(w, h) {
         w = Math.max(4, Math.floor(w)); h = Math.max(4, Math.floor(h));
         target.setSize(w, h); uniforms.uRes.value.set(w, h);
