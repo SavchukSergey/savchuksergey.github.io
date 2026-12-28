@@ -165,6 +165,7 @@
     const qCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     let flip = 0, first = true;
     const bloomK = M.final.uniforms.uBloom.value, ghostK = M.final.uniforms.uGhost.value;
+    const SHAFT_LENS = [1 / 12, 1 / 144, 1 / 1728]; // (the blur's three steps; not made each frame, #469)
     const sunAt = new THREE.Vector3(), camDir = new THREE.Vector3(), ONE = new THREE.Vector3(1, 1, 1);
     const pass = (m, target) => { quad.material = m; renderer.setRenderTarget(target); renderer.render(qScene, qCam); };
 
@@ -246,7 +247,7 @@
             pass(M.shaftMask, shaft[0]);
             const b2 = M.shaftBlur.uniforms; b2.uSun.value.set(sx, sy);
             let a = 0;
-            for (const len of [1 / 12, 1 / 144, 1 / 1728]) { b2.tSrc.value = shaft[a].texture; b2.uLen.value = len; pass(M.shaftBlur, shaft[1 - a]); a = 1 - a; }
+            for (const len of SHAFT_LENS) { b2.tSrc.value = shaft[a].texture; b2.uLen.value = len; pass(M.shaftBlur, shaft[1 - a]); a = 1 - a; }
             f.tShaft.value = shaft[a].texture;
             // (the sky's own colour, warm near a low sun already: only a little of the sun's on top)
             const l = Math.max(1e-4, 0.2126 * sun.color.r + 0.7152 * sun.color.g + 0.0722 * sun.color.b);

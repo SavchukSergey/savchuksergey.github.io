@@ -2227,6 +2227,35 @@
         this.scene.add(m);
         if (this.mirror) this.mirror.hide.push(m);
       }
+      if (this.mirror) this.mirror.tiles = this._waterTiles(t);
+    }
+
+    /** Where water at the lake's level can be seen (#467), as tiles (a frustum test of one box
+     *  over the whole lake and its river passes almost always: each plane is tested on its own):
+     *  the ground under that level, sampled finely round the middle and coarsely out to the world's
+     *  edge, and the river's stretches near that level. The 16 km water plane is hidden under the
+     *  land elsewhere, so it says nothing. */
+    _waterTiles(t) {
+      const tiles = new Map(), p = new THREE.Vector3();
+      const add = (x, z, size) => {
+        const i = Math.floor(x / size), k = Math.floor(z / size), key = size + ':' + i + ':' + k;
+        if (!tiles.has(key)) tiles.set(key, new THREE.Box3(p.set(i * size, t.water - 1, k * size).clone(), p.set((i + 1) * size, t.water + 1, (k + 1) * size).clone()));
+      };
+      const scan = (half, step, size) => {
+        for (let x = -half; x <= half; x += step) {
+          for (let z = -half; z <= half; z += step) {
+            if (t.heightAt(x, z) < t.water) { add(x - step, z - step, size); add(x + step, z + step, size); }
+          }
+        }
+      };
+      scan(t.half, 16, 128);
+      if (t.extent > t.half) scan(t.extent, 100, 400);
+      for (const o of this.mirror.hide) {
+        const pos = o.geometry && o.geometry.type !== 'PlaneGeometry' && o.geometry.attributes.position;
+        if (!pos) continue;
+        for (let i = 0; i < pos.count; i++) if (pos.getY(i) < t.water + 0.6) add(pos.getX(i), pos.getZ(i), 128);
+      }
+      return [...tiles.values()];
     }
 
     /** The lake's mirror (#451): the scene (without the water and the grass) from [camera]
@@ -2238,8 +2267,21 @@
       if (!M) return;
       const on = M.u.mirrorOn.value;
       camera.updateMatrixWorld();
-      const cp = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+      const S = M.s || (M.s = {
+        cp: new THREE.Vector3(), fwd: new THREE.Vector3(), up: new THREE.Vector3(), plane: new THREE.Plane(), n: new THREE.Vector3(0, 1, 0),
+        c: new THREE.Vector4(), q: new THREE.Vector4(), m: new THREE.Matrix4(), frustum: new THREE.Frustum(), hidden: [], was: [],
+      });
+      const cp = S.cp.setFromMatrixPosition(camera.matrixWorld);
       if (cp.y < M.y + 0.05) { on.x = 0; return; }
+      // no water at the lake's level in view (behind, under the land, lost in the haze): no pass;
+      // it cost a second drawing of the whole scene every frame (#467)
+      if (M.tiles) {
+        const fog = this.scene.fog, far = fog ? (fog.isFogExp2 ? 2 / Math.max(fog.density, 1e-6) : fog.far) : Infinity;
+        const fr = S.frustum.setFromProjectionMatrix(S.m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+        let seen = false;
+        for (let i = 0; i < M.tiles.length && !seen; i++) seen = M.tiles[i].distanceToPoint(cp) <= far && fr.intersectsBox(M.tiles[i]);
+        if (!seen) { on.x = 0; return; }
+      }
       const w = Math.max(16, Math.floor(size.x * M.scale)), h = Math.max(16, Math.floor(size.y * M.scale));
       if (!M.target) {
         M.target = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType });
@@ -2247,8 +2289,7 @@
       } else if (M.target.width !== w || M.target.height !== h) M.target.setSize(w, h);
       // the camera mirrored: its place and its view's directions reflected in the plane y = M.y
       const vc = M.cam, e = camera.matrixWorld.elements;
-      const fwd = new THREE.Vector3(-e[8], -e[9], -e[10]), up = new THREE.Vector3(e[4], e[5], e[6]);
-      fwd.y = -fwd.y; up.y = -up.y;
+      const fwd = S.fwd.set(-e[8], e[9], -e[10]), up = S.up.set(e[4], -e[5], e[6]);
       vc.position.set(cp.x, 2 * M.y - cp.y, cp.z);
       vc.up.copy(up);
       vc.lookAt(vc.position.x + fwd.x, vc.position.y + fwd.y, vc.position.z + fwd.z);
@@ -2261,14 +2302,17 @@
       M.u.mirrorM.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
         .multiply(vc.projectionMatrix).multiply(vc.matrixWorldInverse);
       // the near plane on the water (Lengyel's oblique frustum): what is under it isn't drawn
-      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -M.y).applyMatrix4(vc.matrixWorldInverse);
-      const c = new THREE.Vector4(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant), P = vc.projectionMatrix.elements;
-      const q = new THREE.Vector4((Math.sign(c.x) + P[8]) / P[0], (Math.sign(c.y) + P[9]) / P[5], -1, (1 + P[10]) / P[14]);
+      const plane = S.plane.set(S.n.set(0, 1, 0), -M.y).applyMatrix4(vc.matrixWorldInverse);
+      const c = S.c.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant), P = vc.projectionMatrix.elements;
+      const q = S.q.set((Math.sign(c.x) + P[8]) / P[0], (Math.sign(c.y) + P[9]) / P[5], -1, (1 + P[10]) / P[14]);
       c.multiplyScalar(2 / c.dot(q));
       P[2] = c.x; P[6] = c.y; P[10] = c.z + 1 - 0.003; P[14] = c.w;
       vc.projectionMatrixInverse.copy(vc.projectionMatrix).invert();
-      const hidden = M.hide.concat(this.grassMesh ? [this.grassMesh] : []), was = hidden.map((o) => o.visible);
-      for (const o of hidden) o.visible = false;
+      const hidden = S.hidden, was = S.was;
+      hidden.length = 0; was.length = 0;
+      for (const o of M.hide) hidden.push(o);
+      if (this.grassMesh) hidden.push(this.grassMesh);
+      for (const o of hidden) { was.push(o.visible); o.visible = false; }
       const target = renderer.getRenderTarget(), shadows = renderer.shadowMap.autoUpdate;
       renderer.shadowMap.autoUpdate = false; // (the sun's shadows as the frame's own drawing left them)
       try {
@@ -2276,7 +2320,7 @@
       } finally {
         renderer.shadowMap.autoUpdate = shadows;
         renderer.setRenderTarget(target);
-        hidden.forEach((o, i) => { o.visible = was[i]; });
+        for (let i = 0; i < hidden.length; i++) hidden[i].visible = was[i];
       }
       on.x = 1;
     }
@@ -2631,19 +2675,33 @@
       } finally {
         renderer.setRenderTarget(prevRT); renderer.setClearColor(prevClear, prevAlpha);
       }
+      this._atlases = atlases;
       return this._useImpostors(atlases);
+    }
+
+    /** Draws the atlases again into the same targets (the cards' materials keep them): after the
+     *  GPU context comes back their contents are gone, as a render target's always are (#466). */
+    rebakeImpostors(renderer) {
+      if (!this._atlases || !renderer) return false;
+      const prevRT = renderer.getRenderTarget(), prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
+      try {
+        for (const [type, a] of Object.entries(this._atlases)) this._bakeAtlas(renderer, TREE_FAR_GEO[type](), a.targets);
+      } finally {
+        renderer.setRenderTarget(prevRT); renderer.setClearColor(prevClear, prevAlpha);
+      }
+      return true;
     }
 
     /** [geo] seen from every cell's direction (orthographic, the tree's bounding sphere filling the
      *  cell): { color, normal, sphere }. The colour is the vertex colours (the trees' albedo); the
      *  normals in the tree's own frame, 0..1. */
-    _bakeAtlas(renderer, geo) {
+    _bakeAtlas(renderer, geo, into) {
       geo.computeBoundingSphere();
       const sp = geo.boundingSphere, r = sp.radius, C = IMP_CELL;
       const mk = () => new THREE.WebGLRenderTarget(IMP_AZ * C, IMP_EL.length * C, {
         generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true,
       });
-      const color = mk(), normal = mk();
+      const [color, normal] = into || [mk(), mk()];
       const scene = new THREE.Scene();
       const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, side: THREE.DoubleSide }));
       scene.add(mesh);

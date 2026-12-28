@@ -935,7 +935,12 @@
       // in the lee is choppier still)
       const through = Math.hypot(this.vel.x - this.windBase.x, this.vel.y, this.vel.z - this.windBase.z);
       this.gust.step(dt, sigma, clamp(TUNING.gustLength / Math.max(through, 1), 0.6, 6) * (1 - 0.6 * sh));
-      this.wind.copy(this.windBase).multiplyScalar(1 - TUNING.leeShelter * sh).add(this.gust.v).multiplyScalar(hf);
+      // the log profile is the mean wind's: the gusts keep their strength near the ground (in the
+      // surface layer sigma_u hardly changes with height, so the air gets gustier relative to the
+      // mean wind lower down, where trainees hover, #464); only vertical eddies are damped by the
+      // ground itself
+      this.wind.copy(this.windBase).multiplyScalar((1 - TUNING.leeShelter * sh) * hf).add(this.gust.v);
+      this.wind.y -= this.gust.v.y * (1 - Math.min(hf, 1));
       // the mean flow follows the ground: up a windward face, down a lee slope it still clings to
       // (behind a cliff it has broken away: the shelter above, and no sink)
       const slope = this._slopeT || 0, follow = slope > 0 ? 1 : 1 - sh;
@@ -1017,14 +1022,18 @@
         // up x (air flow = -vb): torque axis (-vb.z, 0, vb.x)
         const kf = TUNING.flapAccel * load;
         T.x += -vb.z * kf * p.I[0]; T.z += vb.x * kf * p.I[2];
-        const gt = this.gustT, gk = Math.sqrt(2 * dt / 0.15) * sigma * hf;
+        const gt = this.gustT, gk = Math.sqrt(2 * dt / 0.15) * sigma; // (as strong low down, #464)
         gt.x += -gt.x * dt / 0.15 + gk * gauss(); gt.z += -gt.z * dt / 0.15 + gk * gauss();
         // (differential thrust x arm over inertia ~ m arm^2: bigger frames are rocked less)
         const ga = TUNING.gustAccel * load * clamp(0.11 / p.arm, 0.3, 1.5);
         T.x += gt.x * ga * p.I[0]; T.z += gt.z * ga * p.I[2];
       }
       // rotational aero damping
-      T.addScaledVector(this.w, -0.0006 * (1 + rsum));
+      // (in proportion to the inertia, as rotor damping ~ thrust x arm^2 is: one decay rate for
+      // every frame, the 5" quad's. An absolute constant damped a whoop 130x faster than an
+      // Inspire, #465)
+      const dk = -0.0006 * (1 + rsum);
+      T.x += this.w.x * dk * p.I[0] / 0.0021; T.y += this.w.y * dk * p.I[1] / 0.0038; T.z += this.w.z * dk * p.I[2] / 0.0021;
 
       // to world
       const Fw = this._pw.copy(F).applyQuaternion(this.q);

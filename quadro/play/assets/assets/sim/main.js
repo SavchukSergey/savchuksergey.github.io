@@ -85,7 +85,13 @@
     // (high on a mobile GPU: everything else of high, the plain depth of medium)
     const Q = window.QTerrain.qualityOf(q), logDepth = Q.logDepth && !tiledGpu();
     state.logDepth = logDepth;
-    renderer = new THREE.WebGLRenderer({ antialias: Q.antialias, powerPreference: 'high-performance', logarithmicDepthBuffer: logDepth });
+    // the screen multisampled only when the scene is drawn straight onto it: through the post chain
+    // or the FPV feed, their own targets are (the screen then shows one full-screen pass, #468)
+    const bloom = gfxOn('bloom', Q.post), shafts = gfxOn('shafts', Q.post);
+    const wantPost = !!window.QPost && (Q.post || ((bloom || shafts) && !Q.lowShader));
+    const wantFeed = !!window.QFeed && Q.feedTaps > 0 && (state.cfg.feed === 'digital' || state.cfg.feed === 'analog');
+    state.screenAA = Q.antialias && !wantPost && !wantFeed;
+    renderer = new THREE.WebGLRenderer({ antialias: state.screenAA, powerPreference: 'high-performance', logarithmicDepthBuffer: logDepth });
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -103,15 +109,21 @@
     });
     renderer.domElement.addEventListener('webglcontextrestored', () => {
       state.gfxLost = false; state.last = performance.now(); state.dirty = true;
+      // three.js uploads again what it has the data for, but render targets come back empty: the
+      // sky light (an environment map) and the far trees' atlases are drawn again (#466)
+      const w = state.world;
+      if (w && state.scene) {
+        if (w.skyLightSrc) useSkyLight(w, state.scene);
+        try { w.rebakeImpostors(renderer); } catch (e) { console.error(e); }
+      }
       lastErr = ''; // (lost again later: said again, though within the repeat filter's 10 s)
       send({ t: 'event', e: 'gfxRestored', msg: '' }); // the app takes its "graphics lost" banner down
     });
     // ultra: the scene through the post chain (post.js); without it if it can't be made
     // (or below it, for the bloom or the sun shafts asked for: not on low)
     post = null;
-    const bloom = gfxOn('bloom', Q.post), shafts = gfxOn('shafts', Q.post);
     state.shaftsOn = shafts;
-    if ((Q.post || ((bloom || shafts) && !Q.lowShader)) && window.QPost) {
+    if (wantPost) {
       try { post = window.QPost.create(THREE, renderer, { bloom }); } catch (e) { console.error(e); post = null; }
     }
     state.post = post; // (window.__sim.post: its exposure for a look)
@@ -119,6 +131,7 @@
     // already, else the feed's own is (as the screen would be)
     feed = null;
     if (Q.feedTaps > 0 && window.QFeed) {
+      // (the post chain failed to be made: the feed's target multisampled instead)
       try { feed = window.QFeed.create(THREE, renderer, { taps: Q.feedTaps, samples: !post && Q.antialias ? 4 : 0 }); } catch (e) { console.error(e); feed = null; }
     }
     state.feed = feed;
@@ -706,9 +719,11 @@
    *  place of the hemisphere light (glossy parts reflect the sky, the fill light comes from where
    *  the sky is bright). Made once a flight; on a failure the hemisphere light stays. */
   function useSkyLight(world, scene) {
-    const sl = world.skyLight;
+    const sl = world.skyLight || world.skyLightSrc;
     if (!sl) return;
     world.skyLight = null;
+    world.skyLightSrc = sl; // (kept: drawn again if the GPU context comes back, #466)
+    if (scene.environment) { scene.environment.dispose(); scene.environment = null; }
     let pm = null, tex = null;
     try {
       const half = new Uint16Array(sl.data.length);
@@ -747,10 +762,14 @@
   function feedPose(dt) {
     const kind = feedKind(), H = state.feedHist;
     state.feedT += dt;
-    if (!kind) { H.length = 0; state.feedShown = false; state.feedW.set(0, 0, 0); return; }
-    H.push({ t: state.feedT, p: camera.position.clone(), q: camera.quaternion.clone() });
+    // (the poses' entries reused: a new one and two clones every frame were garbage, #469)
+    const pool = state.feedPool || (state.feedPool = []);
+    if (!kind) { while (H.length) pool.push(H.pop()); state.feedShown = false; state.feedW.set(0, 0, 0); return; }
+    const e = pool.pop() || { t: 0, p: new V3(), q: new THREE.Quaternion() };
+    e.t = state.feedT; e.p.copy(camera.position); e.q.copy(camera.quaternion);
+    H.push(e);
     const lat = window.QFeed.KINDS[kind].latency, want = state.feedT - lat;
-    while (H.length > 2 && H[1].t <= want) H.shift();
+    while (H.length > 2 && H[1].t <= want) pool.push(H.shift());
     if (H.length > 1 && H[0].t <= want) {
       const a = H[0], b = H[1], f = b.t > a.t ? Math.min(1, (want - a.t) / (b.t - a.t)) : 1;
       camera.position.lerpVectors(a.p, b.p, f);
